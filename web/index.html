@@ -204,7 +204,7 @@
         on a 2.8" ESP32 touchscreen that sits right next to your radio. It talks to jeSDR over Wi-Fi.
         Nothing to install on the sBitx.</p>
       <div class="actions">
-        <a class="btn primary" href="#install">⚡ Install in your browser</a>
+        <a class="btn primary" href="#install">⚡ Install from your browser</a>
         <a class="btn ghost" href="#tour">Take the tour</a>
       </div>
       <div class="fine">Hardware from about $10 · flashing takes about a minute · free and open source</div>
@@ -260,10 +260,10 @@
   <div class="wrap">
     <div class="kicker reveal">Take the tour</div>
     <h2 class="reveal">One screen, <span class="grad">the whole station.</span></h2>
-    <p class="lead reveal">This is a real capture from the display. Hover over or tap the numbers.</p>
+    <p class="lead reveal">This is a real screenshot from the display. Hover over or tap the numbers.</p>
     <div class="tour">
       <div class="shot reveal" id="shot">
-        <img src="img/companion-screen.gif" alt="Companion display main screen" width="320" height="240">
+        <img src="img/companion-1.png" alt="Companion display main screen: 14.200 MHz USB with S-meter, spectrum, waterfall and controls" width="320" height="240">
       </div>
       <ol class="legend reveal" id="legend"></ol>
     </div>
@@ -430,13 +430,14 @@
 
   // ---- tour: numbered callouts on the real screenshot (positions in % of 320x240) ----
   const SPOTS = [
+    // positions in % of the 320x240 screen, placed in gaps so they don't cover text
     { x: 17, y: 8,  t: "Band & mode",        d: "Tap for band and mode pickers, including jeSDR's own FT8, FT4, RTTY and PSK modes." },
-    { x: 66, y: 8,  t: "Frequency",          d: "Tap any digit to make it the tuning step, or use FREQ to type a frequency." },
-    { x: 24, y: 19, t: "Status line",        d: "Link state, tuning step, AGC, split and RIT badges, plus local time and UTC." },
-    { x: 46, y: 30, t: "S-meter",            d: "S-units, dBm and peak hold on receive. Power and SWR on transmit." },
-    { x: 50, y: 52, t: "Spectrum + waterfall", d: "Live from jeSDR's TCI IQ stream, with the passband shaded. Tap a signal to tune." },
-    { x: 38, y: 77, t: "Operator controls",  d: "Paged tiles: RX, DSP, TX and VFO, plus a CW page in CW. Levels open an adjuster." },
-    { x: 50, y: 92, t: "Tune & navigate",    d: "Tune in steps, enter a frequency, lock the dial, or open SETUP." },
+    { x: 38, y: 9,  t: "Frequency",          d: "Tap any digit to make it the tuning step, or use FREQ to type a frequency." },
+    { x: 50, y: 19, t: "Status line",        d: "Link state, tuning step, AGC, split and RIT badges, plus local time and UTC." },
+    { x: 56, y: 30, t: "S-meter",            d: "S-units, dBm and peak hold on receive. Power and SWR on transmit." },
+    { x: 76, y: 58, t: "Spectrum + waterfall", d: "Live from jeSDR's TCI IQ stream, with the passband shaded. Tap a signal to tune." },
+    { x: 40, y: 77, t: "Operator controls",  d: "Paged tiles: RX, DSP, TX and VFO, plus a CW page in CW. Levels open an adjuster." },
+    { x: 60, y: 92, t: "Tune & navigate",    d: "Tune in steps, enter a frequency, lock the dial, or open SETUP." },
   ];
   const shot = document.getElementById("shot"), legend = document.getElementById("legend");
   function hi(i, on) {
