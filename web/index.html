@@ -167,6 +167,26 @@
   .box li { margin: 7px 0; }
   code { font: 13px var(--mono); background: #0b0f14; border: 1px solid var(--edge); border-radius: 5px; padding: 1px 6px; color: var(--silver); }
 
+  /* thanks & support */
+  .support { background: radial-gradient(600px 280px at 85% 20%, rgba(253,185,6,.10), transparent 70%), var(--bg2); }
+  .support .cols { display: grid; grid-template-columns: 1.1fr .9fr; gap: 28px; margin-top: 28px; align-items: start; }
+  @media (max-width: 860px) { .support .cols { grid-template-columns: 1fr; } }
+  .give { background: linear-gradient(180deg,#1a1a12,#14140f); border: 1px solid rgba(253,185,6,.35); border-radius: 16px; padding: 26px; }
+  .give h3 { font-size: 20px; }
+  .give p { color: var(--steel); margin: 8px 0 18px; }
+  .give .btns { display: grid; gap: 12px; }
+  .give .btn { justify-content: center; width: 100%; }
+  .btn.coffee { background: linear-gradient(180deg,var(--yellow),var(--amber)); color: #1a1200; }
+  .btn.coffee:hover { color: #1a1200; box-shadow: 0 10px 30px rgba(253,185,6,.35); }
+  .btn.paypal { background: linear-gradient(180deg,var(--blue),var(--deep)); color: #fff; }
+  .btn.paypal:hover { color: #fff; box-shadow: 0 10px 30px rgba(0,147,253,.35); }
+  .give .small { color: var(--dim); font-size: 13px; margin: 14px 0 0; }
+  .thanks { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+  .thanks li { display: grid; grid-template-columns: 34px 1fr; gap: 12px; align-items: start; background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; padding: 14px 16px; }
+  .thanks .h { font-size: 20px; line-height: 1; }
+  .thanks b { display: block; }
+  .thanks span { color: var(--steel); font-size: 14.5px; }
+
   /* final cta + footer */
   .final { text-align: center; background: radial-gradient(700px 300px at 50% 0%, rgba(0,147,253,.22), transparent 70%); }
   .final .actions { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin-top: 26px; }
@@ -190,6 +210,7 @@
       <a href="#tour">Tour</a>
       <a href="#hardware">Get the hardware</a>
       <a href="https://github.com/drexjj/jeSDR-Companion-Display-CYD">GitHub</a>
+      <a href="#support">Support</a>
       <a class="cta" href="#install">Install</a>
     </div>
   </div>
@@ -367,6 +388,39 @@
           <li>Tap the <b>FT8</b> tile to watch decodes and answer CQs.</li>
           <li>Rotate it to portrait and tuck it beside the radio.</li>
         </ol></div>
+    </div>
+  </div>
+</section>
+
+<section class="support" id="support">
+  <div class="wrap">
+    <div class="kicker reveal">Thanks &amp; support</div>
+    <h2 class="reveal">Built by hams, <span class="grad">for hams.</span></h2>
+    <p class="lead reveal">The Companion Display is free and open source. If it puts a smile on your face
+      in the shack, here's how to say thanks.</p>
+    <div class="cols">
+      <ul class="thanks reveal">
+        <li><span class="h">📻</span><div><b>The jeSDR community</b><span>Everyone who tests, reports bugs, shares ideas and
+          answers questions, including the Radio &amp; Electronics Hub on Discord. Thank you.</span></div></li>
+        <li><span class="h">🔧</span><div><b>The sBitx</b><span>jeSDR builds on the sBitx software created by Ashhar Farhan, VU2ESE.</span></div></li>
+        <li><span class="h">🧩</span><div><b>Open-source building blocks</b><span><a href="https://github.com/Bodmer/TFT_eSPI">TFT_eSPI</a>,
+          <a href="https://github.com/PaulStoffregen/XPT2046_Touchscreen">XPT2046_Touchscreen</a>,
+          <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>, <a href="https://hamlib.github.io/">Hamlib</a>
+          and the <a href="https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display">Cheap Yellow Display</a> community.</span></div></li>
+        <li><span class="h">⭐</span><div><b>Free ways to help</b><span><a href="https://github.com/drexjj/jeSDR-Companion-Display-CYD">Star the repo</a>,
+          report issues, share a photo of your setup, or tell your club about it.</span></div></li>
+      </ul>
+      <div class="give reveal">
+        <h3>☕ Enjoying the project?</h3>
+        <p>Donations help keep jeSDR and the Companion Display going: development and support, videos,
+          documentation and website hosting. Every coffee is appreciated. 73!</p>
+        <div class="btns">
+          <a class="btn coffee" href="https://buymeacoffee.com/w9jes" target="_blank" rel="noopener">☕ Buy JJ a coffee</a>
+          <a class="btn paypal" href="https://www.paypal.com/donate/?hosted_button_id=SWPB76LVNUHEY" target="_blank" rel="noopener">Donate with PayPal</a>
+        </div>
+        <p class="small">Entirely optional. The firmware is free and always will be.
+          More on the <a href="https://drexjj.github.io/jeSDR/donate.html">jeSDR donate page</a>.</p>
+      </div>
     </div>
   </div>
 </section>
