@@ -1,0 +1,4375 @@
+/*
+  jeSDR companion dashboard
+  for 2.8" 240x320 ESP32 touch boards (XPT2046 resistive touch):
+    ESP32-32E module (E32R28T), ESP32-2432S028R "CYD" (micro-USB) and the
+    two-port ESP32-2432S028R (micro-USB + USB-C). Board is chosen in config.h / platformio.ini.
+
+  Main screen, after jeSDR's own:
+    header ........ BAND, MODE, frequency (tap a digit = tuning step)
+    status line ... step, filter width, lock, link state, UTC + local clock
+    S-meter ....... S-units / dBm on receive, power / SWR on transmit
+    scope ......... live spectrum + waterfall from jeSDR's TCI IQ stream (tap to tune),
+                    or a signal-strength history when TCI is off
+    control row ... paged operator controls (RX / DSP / TX / VFO, CW page in CW modes):
+                    VOL, IF GAIN, AGC, FILTER, NR, NB, NOTCH, SQL, DRIVE, MIC, COMP,
+                    MON, SPLIT, RIT, XIT, WPM. Levels open an adjust panel.
+    nav row ....... TUNE -, FREQ (keypad entry), TUNE +, LOCK, SETUP
+    web page ...... http://<display-ip>/ : screenshot on request + all SETUP options;
+                    screenshots also over USB (tools/jesdr_screen.py)
+    macros ........ full-screen macros for CW, RTTY/PSK/JTTY, FT8/FT4/FT2 and the
+                    voice keyer (MACRO tile), with STOP and free text
+    decoders ...... FT8 / FT4 list from jeSDR's WSJT-X UDP feed (FT8 tile); tap a
+                    decode, then ANSWER, to call that station
+                    CW decoder on the display itself from the TCI IQ stream (CW DEC tile)
+    BAND / MODE ... open picker sheets
+
+  SETUP screen: Wi-Fi network (scan + on-screen keyboard), radio IP, screen rotation,
+  waterfall on/off, span, IQ flip, reset. Settings are kept in flash (NVS).
+
+  Links to the radio:
+    Hamlib rigctld (TCP 4532)  frequency, S-meter, power, SWR, TX state, control
+    jeSDR console  (TCP 8081)  jeSDR's own modes (FT8, FT4, FT2, RTTY, PSK...) and
+                               registering this display for the FT8 decode feed
+    TCI (WebSocket, TCP 50001) IQ samples for the waterfall, handled on CPU core 0
+
+  Libraries: TFT_eSPI (Bodmer), XPT2046_Touchscreen (Paul Stoffregen). Nothing else.
+  At power-up, while the splash shows: tap = reset rotation and open SETUP,
+  hold 3 s = touch calibration.
+*/
+
+#include <WiFi.h>
+#include <WiFiUdp.h>
+#include <WebServer.h>
+#include <SPI.h>
+#include <Preferences.h>
+#include <TFT_eSPI.h>
+#include <XPT2046_Touchscreen.h>
+#include <math.h>
+#include <time.h>
+#include "config.h"
+#include "dash_types.h"
+#include "shot_page.h"
+
+// ============================================================================
+// Hardware
+// ============================================================================
+#define XPT2046_IRQ  36
+#define XPT2046_MOSI 32
+#define XPT2046_MISO 39
+#define XPT2046_CLK  25
+#define XPT2046_CS   33
+
+SPIClass touchSPI(VSPI);                 // display is on HSPI (USE_HSPI_PORT)
+XPT2046_Touchscreen ts(XPT2046_CS, XPT2046_IRQ);
+TFT_eSPI tft;
+TFT_eSprite sprFreq(&tft);
+TFT_eSprite sprMeter(&tft);
+TFT_eSprite sprScope(&tft);
+Preferences prefs;
+
+// ============================================================================
+// Colors (RGB565)
+// ============================================================================
+constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
+  return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+}
+const uint16_t C_BG      = rgb(11, 15, 20);
+const uint16_t C_PANEL   = rgb(22, 29, 38);
+const uint16_t C_EDGE    = rgb(44, 56, 70);
+const uint16_t C_GRID    = rgb(30, 40, 52);
+const uint16_t C_TEXT    = rgb(230, 237, 243);
+const uint16_t C_DIM     = rgb(125, 138, 153);
+const uint16_t C_ACCENT  = rgb(79, 195, 247);
+const uint16_t C_GREEN   = rgb(63, 185, 80);
+const uint16_t C_AMBER   = rgb(240, 180, 41);
+const uint16_t C_RED     = rgb(248, 81, 73);
+const uint16_t C_TXBG    = rgb(90, 20, 20);
+const uint16_t C_PASS    = rgb(20, 44, 66);
+const uint16_t C_SPECFIL = rgb(16, 52, 76);
+const uint16_t C_KEY     = rgb(30, 39, 50);
+
+// ============================================================================
+// Settings (NVS)
+// ============================================================================
+const uint32_t SPANS[] = {48000, 24000, 12000, 6000};
+const int NSPANS = sizeof(SPANS) / sizeof(SPANS[0]);
+const uint8_t ROT_ORDER[] = {1, 3, 0, 2};
+// default FT macros (free text, sent with "ft8 text"); editable on the display and the web page
+const char* FTM_DEFAULT[4] = {"TNX|TNX 73 GL", "QRZ|QRZ {MYCALL}", "QRT|QRT 73", "TEST|TEST {MYCALL}"};
+const char* rotName(uint8_t r) {
+  switch (r) { case 0: return "Portrait"; case 2: return "Portrait flip"; case 3: return "Landscape flip"; default: return "Landscape"; }
+}
+
+struct Settings {
+  String ssid, pass, host;
+  uint8_t rot = 1;
+  bool wf = true;
+  uint8_t spanIdx = 1;
+  bool inv = false;
+  bool invert = false;      // display color inversion
+  bool calValid = false;    // touch calibration present
+  String ftm[4];            // FT8/FT4/FT2 macros, "LABEL|text"
+  float cal[6];             // raw -> landscape: lx = c0*rx + c1*ry + c2, ly = c3*rx + c4*ry + c5
+} S;
+
+void loadSettings() {
+  prefs.begin("jesdr", true);
+  S.ssid    = prefs.getString("ssid", WIFI_SSID);
+  S.pass    = prefs.getString("pass", WIFI_PASS);
+  S.host    = prefs.getString("host", RIG_HOST);
+  S.rot     = prefs.getUChar("rot", DEFAULT_ROTATION);
+  S.wf      = prefs.getBool("wf", true);
+  S.spanIdx = prefs.getUChar("span", 1);
+  S.inv     = prefs.getBool("inv", false);
+  S.invert  = prefs.getBool("invert", DEFAULT_INVERT);
+  S.calValid = prefs.getBytes("cal", S.cal, sizeof(S.cal)) == sizeof(S.cal);
+  for (int i = 0; i < 4; i++) {
+    char k[6];
+    snprintf(k, sizeof k, "ftm%d", i + 1);
+    S.ftm[i] = prefs.getString(k, FTM_DEFAULT[i]);
+  }
+  prefs.end();
+  if (S.rot > 3) S.rot = 1;
+  if (S.spanIdx >= NSPANS) S.spanIdx = 1;
+}
+
+void saveSettings() {
+  prefs.begin("jesdr", false);
+  prefs.putString("ssid", S.ssid);
+  prefs.putString("pass", S.pass);
+  prefs.putString("host", S.host);
+  prefs.putUChar("rot", S.rot);
+  prefs.putBool("wf", S.wf);
+  prefs.putUChar("span", S.spanIdx);
+  prefs.putBool("inv", S.inv);
+  prefs.putBool("invert", S.invert);
+  for (int i = 0; i < 4; i++) {
+    char k[6];
+    snprintf(k, sizeof k, "ftm%d", i + 1);
+    prefs.putString(k, S.ftm[i]);
+  }
+  prefs.end();
+}
+
+void saveCal() {
+  prefs.begin("jesdr", false);
+  if (S.calValid) prefs.putBytes("cal", S.cal, sizeof(S.cal));
+  else prefs.remove("cal");
+  prefs.end();
+}
+
+bool wifiConfigured() { return S.ssid.length() > 0 && S.ssid != "your-wifi-ssid"; }
+
+// ============================================================================
+// Layout (computed per rotation)
+// ============================================================================
+Layout L;
+
+void computeLayout(uint8_t rot) {
+  if (rot == 1 || rot == 3) {
+    L.W = 320; L.H = 240; L.portrait = false;
+    L.band  = {2, 2, 50, 34};
+    L.mode  = {56, 2, 54, 34};
+    L.freq  = {112, 0, 208, 38};
+    L.clock = {0, 0, 0, 0};
+    L.subY = 38;  L.subH = 16;
+    L.mtrY = 55;  L.mtrH = 26; L.barW = 226; L.readX = 238;
+    L.scoY = 83;  L.scoH = 82; L.specH = 26;
+    L.ctlY = 167; L.ctlH = 34;
+    L.tileY = 204; L.tileH = 34; L.tileW = 62;
+  } else {
+    L.W = 240; L.H = 320; L.portrait = true;
+    L.band  = {2, 2, 56, 34};
+    L.mode  = {62, 2, 58, 34};
+    L.clock = {124, 2, 114, 34};
+    L.freq  = {2, 38, 236, 38};
+    L.subY = 77;  L.subH = 16;
+    L.mtrY = 95;  L.mtrH = 26; L.barW = 146; L.readX = 156;
+    L.scoY = 123; L.scoH = 120; L.specH = 34;
+    L.ctlY = 245; L.ctlH = 35;
+    L.tileY = 283; L.tileH = 35; L.tileW = 46;
+  }
+}
+
+void allocSprites() {
+  sprFreq.deleteSprite();
+  sprMeter.deleteSprite();
+  sprScope.deleteSprite();
+  sprFreq.setColorDepth(16);
+  sprMeter.setColorDepth(16);
+  sprScope.setColorDepth(16);
+  if (!sprFreq.createSprite(L.freq.w, L.freq.h)) Serial.println("freq sprite alloc failed");
+  if (!sprMeter.createSprite(L.W, L.mtrH))       Serial.println("meter sprite alloc failed");
+  if (!sprScope.createSprite(L.W, L.scoH))       Serial.println("scope sprite alloc failed");
+}
+
+// ============================================================================
+// Radio model
+// ============================================================================
+struct Band { const char* name; uint32_t lo, hi, def; };
+const Band BANDS[] = {
+  {"80m",  3500000,  4000000,  3800000},
+  {"60m",  5330500,  5406500,  5357000},
+  {"40m",  7000000,  7300000,  7200000},
+  {"30m", 10100000, 10150000, 10136000},
+  {"20m", 14000000, 14350000, 14200000},
+  {"17m", 18068000, 18168000, 18130000},
+  {"15m", 21000000, 21450000, 21300000},
+  {"12m", 24890000, 24990000, 24950000},
+  {"10m", 28000000, 29700000, 28400000},
+};
+const int NBANDS = sizeof(BANDS) / sizeof(BANDS[0]);
+uint32_t bandMem[NBANDS];
+
+// jeSDR's mode names (console "mode <name>"); the last eight only exist in jeSDR
+const char* MODES[] = {"USB", "LSB", "CW", "CWR", "AM", "FM", "DIGI",
+                       "FT8", "FT4", "FT2", "RTTY", "PSK", "JTTY", "RADE", "JS8"};
+const int FIRST_JE_MODE = 7;
+const int NMODES = sizeof(MODES) / sizeof(MODES[0]);
+
+const uint32_t STEPS[] = {10, 100, 1000, 10000, 100000};
+const int NSTEPS = sizeof(STEPS) / sizeof(STEPS[0]);
+
+const int DB_MIN = -54, DB_MAX = 40;   // Hamlib STRENGTH: dB rel. S9
+const int BAR_X = 4;
+
+struct RigState {
+  volatile uint32_t freq = 7074000;
+  char mode[10] = "USB";
+  int passband = 2700;
+  int strength = DB_MIN;
+  bool strengthOk = false;
+  bool ptt = false;            // radio's own TX state (read only)
+  float watts = -1;
+  float swr = -1;
+  volatile bool online = false;
+} rig;
+
+uint32_t tuneStep = 1000;
+bool locked = false;
+Screen screen = SCR_MAIN;
+
+// {CALL} and {RST} for macros, shared by the macros screen and the keyboard
+String dxCall, dxRst = "599";
+bool ftEdit = false;              // FT macro edit mode on the macros screen
+int ftEditIdx = 0;                // FT macro being edited on the keyboard
+
+// jeSDR console state (written by the console task on core 0)
+volatile bool consoleOk = false;       // the last console session worked
+char jmode[10] = "";                   // jeSDR's own mode, from "?MODE"
+volatile bool jmodeChanged = false;
+volatile bool feedRegistered = false;  // this display is in jeSDR's WSJTX_UDP list
+volatile bool feedTried = false;
+
+// signal history (fallback scope view)
+const int HIST = 320;
+int8_t hist[HIST];
+bool histTx[HIST];
+int histHead = 0;
+int peakDb = DB_MIN;
+uint32_t peakAt = 0;
+
+bool dHeader = true, dSub = true, dMeter = true, dScope = true, dTiles = true;
+bool dCtl = true, dPanel = false, scopeRepaint = false;
+
+// ============================================================================
+// Operator controls: data
+// ============================================================================
+enum CtlId { C_VOL, C_IFG, C_AGC, C_FILTER, C_NR, C_NB, C_NOTCH, C_SQL, C_DRIVE,
+             C_MIC, C_COMP, C_MON, C_SPLIT, C_RIT, C_XIT, C_WPM, C_CWDEC, C_FT8, C_MACRO, C_COUNT };
+
+Ctl CTL[C_COUNT] = {
+  //  label     kind       name             min    max    step   unit
+  {"VOL",     K_LEVEL,   "AF",            0,     1,     0.05f, "%", false, false, 0, false, 0},
+  {"IF GAIN", K_CONSOLE, "IF",            0,     100,   5,     "", false, false, 0, false, 0},
+  {"AGC",     K_AGC,     "AGC",           0,     0,     0,     "", false, false, 0, false, 0},
+  {"FILTER",  K_FILTER,  "",              0,     0,     0,     "", false, false, 0, false, 0},
+  {"NR",      K_FUNC,    "NR",            0,     0,     0,     "", false, false, 0, false, 0},
+  {"NB",      K_FUNC,    "NB",            0,     0,     0,     "", false, false, 0, false, 0},
+  {"NOTCH",   K_TCIFUNC, "rx_anf_enable", 0,     0,     0,     "", false, false, 0, false, 0},
+  {"SQL",     K_LEVEL,   "SQL",           0,     1,     0.05f, "%", false, false, 0, false, 0},
+  {"DRIVE",   K_LEVEL,   "RFPOWER",       0,     1,     0.05f, "%", false, false, 0, false, 0},
+  {"MIC",     K_LEVEL,   "MICGAIN",       0,     1,     0.05f, "%", false, false, 0, false, 0},
+  {"COMP",    K_FUNC,    "COMP",          0,     0,     0,     "", false, false, 0, false, 0},
+  {"MON",     K_FUNC,    "MON",           0,     0,     0,     "", false, false, 0, false, 0},
+  {"SPLIT",   K_SPLIT,   "",              0,     0,     0,     "", false, false, 0, false, 0},
+  {"RIT",     K_OFFSET,  "rit",           -2000, 2000,  10,    " Hz", false, false, 0, false, 0},
+  {"XIT",     K_OFFSET,  "xit",           -2000, 2000,  10,    " Hz", false, false, 0, false, 0},
+  {"WPM",     K_LEVEL,   "KEYSPD",        5,     50,    1,     " wpm", false, false, 0, false, 0},
+  {"CW DEC",  K_LOCAL,   "",              0,     0,     0,     "",     false, false, 0, false, 0},
+  {"FT8",     K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
+  {"MACRO",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
+};
+
+// control pages; the CW set is used in CW / CWR
+// control pages: one set for voice/AM/FM, one for CW, one for digital modes
+const Page PAGES_STD[] = {
+  {"RX",  {C_VOL, C_IFG, C_AGC, C_FILTER}},
+  {"DSP", {C_NR, C_NB, C_NOTCH, C_SQL}},
+  {"TX",  {C_MACRO, C_DRIVE, C_MIC, C_COMP}},
+  {"VFO", {C_SPLIT, C_RIT, C_XIT, C_MON}},
+};
+const Page PAGES_CW[] = {
+  {"RX",  {C_MACRO, C_VOL, C_IFG, C_FILTER}},
+  {"CW",  {C_CWDEC, C_WPM, C_RIT, C_MON}},
+  {"DSP", {C_NR, C_NB, C_NOTCH, C_AGC}},
+  {"TX",  {C_DRIVE, C_COMP, C_XIT, C_SPLIT}},
+};
+const Page PAGES_DIG[] = {
+  {"RX",  {C_FT8, C_MACRO, C_VOL, C_IFG}},
+  {"DSP", {C_NR, C_NB, C_NOTCH, C_SQL}},
+  {"TX",  {C_DRIVE, C_MIC, C_COMP, C_MON}},
+  {"VFO", {C_SPLIT, C_RIT, C_XIT, C_AGC}},
+};
+const int NPAGES = 4;
+int pageIdx = 0;
+int hitIdx = 0;
+int panelCtl = -1;               // control shown in the adjust panel, -1 = closed
+uint32_t panelTouched = 0;
+String rigLevels, rigFuncs;      // what jeSDR's rigctld says it can set
+bool capsKnown = false, capsPending = true;
+volatile bool ctlTciDirty = false;
+WiFiUDP udp;                     // WSJT-X UDP listener for FT8 / FT4 decodes
+WebServer web(80);               // live screenshots
+bool webStarted = false;
+bool udpStarted = false;
+
+// forward declarations
+extern volatile int conIfPending;
+extern volatile uint32_t conIfAt;
+void passbandHz(int& lo, int& hi);
+void showMacros();
+String macroSetName(bool longForm);
+void cwTrack();
+void showDecodes();
+void discoverCaps();
+void pollNextCtl();
+bool wfMode();
+
+// ============================================================================
+// Helpers
+// ============================================================================
+int bandIndex(uint32_t f) {
+  for (int i = 0; i < NBANDS; i++)
+    if (f >= BANDS[i].lo && f <= BANDS[i].hi) return i;
+  return -1;
+}
+
+const char* modeLabel(const char* m) {
+  if (!strcmp(m, "PKTUSB")) return "DIGI";
+  if (!strcmp(m, "PKTLSB")) return "DIGL";
+  return m;
+}
+
+// the mode to show and to act on: jeSDR's own name when the console reports it,
+// otherwise what Hamlib says (Hamlib reports FT8, FT4, RTTY, PSK... as USB)
+const char* curMode() {
+  if (jmode[0] && (DEMO_MODE || consoleOk)) return jmode;
+  return modeLabel(rig.mode);
+}
+
+bool isJeOnlyMode(const char* m) {
+  for (int i = FIRST_JE_MODE; i < (int)(sizeof(MODES) / sizeof(MODES[0])); i++)
+    if (!strcmp(m, MODES[i])) return true;
+  return false;
+}
+
+String stepLabel(uint32_t s) {
+  if (s >= 1000000) return String(s / 1000000) + " MHz";
+  if (s >= 1000)    return String(s / 1000) + " kHz";
+  return String(s) + " Hz";
+}
+
+String stepShort(uint32_t s) {
+  if (s >= 1000000) return String(s / 1000000) + "M";
+  if (s >= 1000)    return String(s / 1000) + "k";
+  return String(s);
+}
+
+String sUnits(int db) {
+  if (db <= DB_MIN) return "S0";
+  if (db <= 0) return "S" + String((db - DB_MIN) / 6);
+  return "S9+" + String(db);
+}
+
+int dbToX(int db, int x0, int w) {
+  db = constrain(db, DB_MIN, DB_MAX);
+  return x0 + (long)(db - DB_MIN) * (w - 1) / (DB_MAX - DB_MIN);
+}
+
+uint16_t lerp565(uint16_t a, uint16_t b, float t) {
+  int ar = (a >> 11) & 31, ag = (a >> 5) & 63, ab = a & 31;
+  int br = (b >> 11) & 31, bg = (b >> 5) & 63, bb = b & 31;
+  return ((int)(ar + (br - ar) * t) << 11) | ((int)(ag + (bg - ag) * t) << 5) | (int)(ab + (bb - ab) * t);
+}
+
+// waterfall color ramp: black -> dark blue -> cyan -> yellow -> red
+uint16_t heat(float t) {
+  t = constrain(t, 0.0f, 1.0f);
+  const uint16_t c0 = rgb(4, 8, 20), c1 = rgb(16, 50, 110), c2 = rgb(40, 180, 230), c3 = rgb(245, 215, 60), c4 = rgb(250, 60, 50);
+  if (t < 0.25f) return lerp565(c0, c1, t / 0.25f);
+  if (t < 0.55f) return lerp565(c1, c2, (t - 0.25f) / 0.30f);
+  if (t < 0.80f) return lerp565(c2, c3, (t - 0.55f) / 0.25f);
+  return lerp565(c3, c4, (t - 0.80f) / 0.20f);
+}
+
+String fitText(const String& s, int maxW, int font) {
+  if (tft.textWidth(s, font) <= maxW) return s;
+  String t = s;
+  while (t.length() > 1 && tft.textWidth(t + "..", font) > maxW) t.remove(t.length() - 1);
+  return t + "..";
+}
+
+void setLed(bool r, bool g, bool b) {
+  digitalWrite(LED_R, r ? LOW : HIGH);
+  digitalWrite(LED_G, g ? LOW : HIGH);
+  digitalWrite(LED_B, b ? LOW : HIGH);
+}
+
+void updateLed() {
+  if (rig.ptt)         setLed(true, false, false);
+  else if (rig.online) setLed(false, true, false);
+  else                 setLed(false, false, true);
+}
+
+// ============================================================================
+// Hamlib rigctld client (runs on the main loop, core 1)
+// ============================================================================
+WiFiClient rc;
+int rigTimeouts = 0;
+uint32_t lastGoodReply = 0;
+uint32_t rigLastTry = 0;
+bool strengthUnsupported = false, powerUnsupported = false, swrUnsupported = false;
+
+void setOnline(bool on) {
+  if (rig.online != on) {
+    rig.online = on;
+    dSub = dScope = dMeter = true;
+    updateLed();
+  }
+}
+
+bool rigConnect() {
+  if (rc.connected()) return true;
+  if (millis() - rigLastTry < 3000) return false;
+  rigLastTry = millis();
+  rc.stop();
+  if (!rc.connect(S.host.c_str(), RIG_PORT, 1500)) return false;
+  rc.setTimeout(300);
+  rc.setNoDelay(true);
+  rigTimeouts = 0;
+  capsPending = true;
+  return true;
+}
+
+void rigDrop() {
+  rc.stop();
+  setOnline(false);
+}
+
+RigResult rigQuery(const char* cmd, String out[], int n) {
+  if (!rigConnect()) return RIG_TIMEOUT;
+  while (rc.available()) rc.read();
+  rc.print(cmd);
+  rc.print('\n');
+  for (int i = 0; i < n; i++) {
+    String s = rc.readStringUntil('\n');
+    if (s.length() == 0) {
+      if (++rigTimeouts >= 3) rigDrop();
+      return RIG_TIMEOUT;
+    }
+    s.trim();
+    if (s.startsWith("RPRT")) {          // error reply, e.g. "RPRT -11"
+      rigTimeouts = 0;
+      lastGoodReply = millis();
+      return RIG_ERR;
+    }
+    out[i] = s;
+  }
+  rigTimeouts = 0;
+  lastGoodReply = millis();
+  setOnline(true);
+  return RIG_OK;
+}
+
+bool rigSet(const char* cmd) {
+  if (DEMO_MODE) return true;
+  if (!rigConnect()) return false;
+  while (rc.available()) rc.read();
+  rc.print(cmd);
+  rc.print('\n');
+  String s = rc.readStringUntil('\n');
+  s.trim();
+  if (s.length() == 0) { if (++rigTimeouts >= 3) rigDrop(); return false; }
+  lastGoodReply = millis();
+  return s == "RPRT 0";
+}
+
+void setFreq(uint32_t f) {
+  if (f < 100000 || f > 60000000) return;
+  rig.freq = f;
+  int b = bandIndex(f);
+  if (b >= 0) bandMem[b] = f;
+  char cmd[24];
+  snprintf(cmd, sizeof cmd, "F %lu", (unsigned long)f);
+  rigSet(cmd);
+  dHeader = dScope = true;
+}
+
+void consoleQueue(const char* s);
+
+void setMode(const char* m) {
+  if (DEMO_MODE || consoleOk) {                   // jeSDR console: every mode, FT8 included
+    strncpy(jmode, m, sizeof jmode - 1);          // optimistic; the next "?MODE" confirms
+    char cmd[24];
+    snprintf(cmd, sizeof cmd, "mode %s", m);
+    consoleQueue(cmd);
+  } else if (!isJeOnlyMode(m)) {                  // console unreachable: Hamlib can do the basic modes
+    const char* h = !strcmp(m, "DIGI") ? "PKTUSB" : m;
+    strncpy(rig.mode, h, sizeof rig.mode - 1);
+    char cmd[24];
+    snprintf(cmd, sizeof cmd, "M %s 0", h);
+    rigSet(cmd);
+  }
+  dHeader = dSub = dCtl = true;
+}
+
+void pushSample(int db, bool tx) {
+  hist[histHead] = (int8_t)constrain(db, DB_MIN, DB_MAX);
+  histTx[histHead] = tx;
+  histHead = (histHead + 1) % HIST;
+  dScope = true;
+}
+
+void simulateMeter() {
+  static float level = -40;
+  static uint32_t burstUntil = 0;
+  if (millis() > burstUntil && random(100) < 3) burstUntil = millis() + random(800, 4000);
+  float target = (millis() < burstUntil) ? random(-6, 30) : random(-48, -36);
+  level += (target - level) * 0.35f;
+  rig.strength = (int)level;
+  rig.strengthOk = true;
+  pushSample(rig.strength, false);
+  setOnline(true);
+  dMeter = true;
+}
+
+void pollRig() {
+  static uint32_t last = 0;
+  static uint8_t phase = 0;
+  if (millis() - last < POLL_MS) return;
+  last = millis();
+
+  if (DEMO_MODE) { simulateMeter(); return; }
+  if (WiFi.status() != WL_CONNECTED) { setOnline(false); return; }
+  if (!rc.connected()) {
+    setOnline(false);
+    if (!rigConnect()) return;
+  }
+
+  String r[2];
+  switch (phase++ % 4) {
+    case 0:
+      if (rigQuery("f", r, 1) == RIG_OK) {
+        uint32_t f = (uint32_t)strtod(r[0].c_str(), nullptr);
+        if (f && f != rig.freq) {
+          rig.freq = f;
+          int b = bandIndex(f);
+          if (b >= 0) bandMem[b] = f;
+          dHeader = dScope = true;
+        }
+      }
+      break;
+    case 1:
+      if (rigQuery("m", r, 2) == RIG_OK) {
+        if (strcmp(rig.mode, r[0].c_str())) { strncpy(rig.mode, r[0].c_str(), sizeof rig.mode - 1); dHeader = true; }
+        int pb = r[1].toInt();
+        if (pb != rig.passband) { rig.passband = pb; dSub = dCtl = true; }
+      }
+      break;
+    case 2:
+      if (rigQuery("t", r, 1) == RIG_OK) {
+        bool p = r[0].toInt() != 0;
+        if (p != rig.ptt) { rig.ptt = p; dMeter = dHeader = true; updateLed(); }
+      }
+      break;
+    default:
+      if (capsPending) discoverCaps();
+      else pollNextCtl();
+      break;
+  }
+
+  if (!rig.ptt) {
+    if (!strengthUnsupported) {
+      RigResult res = rigQuery("l STRENGTH", r, 1);
+      if (res == RIG_OK) {
+        rig.strength = r[0].toInt();
+        rig.strengthOk = true;
+        pushSample(rig.strength, false);
+        dMeter = true;
+      } else if (res == RIG_ERR) {
+        strengthUnsupported = true;
+        rig.strengthOk = false;
+        dMeter = true;
+      }
+    }
+  } else {
+    if (!powerUnsupported) {
+      RigResult res = rigQuery("l RFPOWER_METER_WATTS", r, 1);
+      if (res == RIG_OK) rig.watts = r[0].toFloat();
+      else if (res == RIG_ERR) { powerUnsupported = true; rig.watts = -1; }
+    }
+    if (!swrUnsupported) {
+      RigResult res = rigQuery("l SWR", r, 1);
+      if (res == RIG_OK) rig.swr = r[0].toFloat();
+      else if (res == RIG_ERR) { swrUnsupported = true; rig.swr = -1; }
+    }
+    pushSample(DB_MAX, true);
+    dMeter = true;
+  }
+
+  if (millis() - lastGoodReply > 3000) setOnline(false);
+}
+
+// ============================================================================
+// TCI IQ stream -> FFT  (own task on core 0)
+//
+// A minimal streaming WebSocket client: frames are parsed byte by byte, so the
+// 16 KB TCI IQ frames never have to fit in RAM at once.
+// TCI binary frame = 64-byte header (receiver, sample_rate, format, codec, crc,
+// length, type, channels, ...) + samples. type 0 = IQ. format 0 int16, 1 int24,
+// 2 int32, 3 float32. The IQ spectrum is centered on the receiver's DDS frequency.
+// ============================================================================
+const int FFT_N = 1024;
+float fRe[FFT_N], fIm[FFT_N], win[FFT_N];
+float pwShared[FFT_N];                 // power spectrum handed to the UI
+volatile bool fftPending = false;      // pwShared holds a frame the UI hasn't drawn
+volatile uint32_t iqRate = IQ_SAMPLE_RATE;
+volatile double ddsHz = 0;             // IQ center reported by TCI (0 = assume dial)
+volatile uint32_t iqLastMs = 0;
+volatile bool tciEnabled = false;
+volatile bool iqWanted = true;
+volatile bool tciReady = false;
+volatile bool tciRestart = false;
+char tciHost[64] = RIG_HOST;
+
+WiFiClient tc;
+volatile bool tciUp = false;
+bool iqStarted = false;
+
+// commands from the UI to the TCI task (single producer / single consumer)
+const int TCI_Q = 8;
+char tciOutQ[TCI_Q][64];
+volatile uint8_t tciQHead = 0, tciQTail = 0;
+
+void tciQueue(const char* s) {
+  if (DEMO_MODE) return;
+  uint8_t n = (tciQHead + 1) % TCI_Q;
+  if (n == tciQTail) return;
+  strncpy(tciOutQ[tciQHead], s, 63);
+  tciOutQ[tciQHead][63] = 0;
+  tciQHead = n;
+}
+uint32_t tciUpAt = 0, tciLastTry = 0;
+
+// websocket parser state
+int wsHdrPos = 0;
+uint8_t wsHdr[14];
+bool wsInPayload = false, wsFin = false, wsMasked = false;
+uint8_t wsMask[4], wsOpcode = 0, wsMsgOp = 0;
+uint64_t wsPayLeft = 0, wsFramePos = 0;
+size_t wsMsgPos = 0;
+uint8_t wsCtrl[125];
+int wsCtrlLen = 0;
+
+// TCI text parser state
+char tciCmd[96];
+int tciCmdLen = 0;
+
+// TCI binary (IQ) state
+uint8_t binHdr[64];
+bool binIsIq = false;
+uint32_t binFmt = 3, binCh = 2, binBps = 4;
+uint8_t smp[16];
+uint32_t smpPos = 0;
+int fftFill = 0;
+bool collecting = false;
+uint32_t lastFftMs = 0;
+
+void wsSend(uint8_t opcode, const uint8_t* data, size_t len) {
+  uint8_t buf[8 + 125];
+  if (len > 125) len = 125;
+  uint8_t key[4] = {(uint8_t)esp_random(), (uint8_t)esp_random(), (uint8_t)esp_random(), (uint8_t)esp_random()};
+  buf[0] = 0x80 | opcode;
+  buf[1] = 0x80 | (uint8_t)len;                  // client frames are always masked
+  memcpy(buf + 2, key, 4);
+  for (size_t i = 0; i < len; i++) buf[6 + i] = data[i] ^ key[i & 3];
+  tc.write(buf, 6 + len);
+}
+
+void tciSend(const char* s) { wsSend(0x1, (const uint8_t*)s, strlen(s)); }
+
+void tciStartIq() {
+  char cmd[40];
+  snprintf(cmd, sizeof cmd, "iq_samplerate:%d;", IQ_SAMPLE_RATE);
+  tciSend(cmd);
+  tciSend("iq_start:0;");
+  iqStarted = true;
+}
+
+void tciSetOn(int id, const char* args) {        // "<rx>,true|false"
+  const char* comma = strchr(args, ',');
+  if (!comma || atoi(args) != 0) return;
+  CTL[id].on = !strncasecmp(comma + 1, "true", 4);
+  CTL[id].known = true;
+  ctlTciDirty = true;
+}
+
+void tciSetOffset(int id, const char* args) {    // "<rx>,<hz>"
+  const char* comma = strchr(args, ',');
+  if (!comma || atoi(args) != 0) return;
+  CTL[id].offset = atoi(comma + 1);
+  CTL[id].known = true;
+  ctlTciDirty = true;
+}
+
+void tciCommand(char* c) {
+  while (*c == ' ' || *c == '\r' || *c == '\n') c++;
+  if (!*c) return;
+  char* colon = strchr(c, ':');
+  if (!colon) {
+    if (!strcasecmp(c, "ready")) tciReady = true;
+    return;
+  }
+  *colon = 0;
+  char* args = colon + 1;
+  if (!strcasecmp(c, "dds")) {                    // dds:<rx>,<hz>
+    char* comma = strchr(args, ',');
+    if (comma && atoi(args) == 0) ddsHz = strtod(comma + 1, nullptr);
+  } else if (!strcasecmp(c, "iq_samplerate")) {
+    long r = atol(args);
+    if (r > 0) iqRate = r;
+  }
+  else if (!strcasecmp(c, "rit_enable"))    tciSetOn(C_RIT, args);
+  else if (!strcasecmp(c, "rit_offset"))    tciSetOffset(C_RIT, args);
+  else if (!strcasecmp(c, "xit_enable"))    tciSetOn(C_XIT, args);
+  else if (!strcasecmp(c, "xit_offset"))    tciSetOffset(C_XIT, args);
+  else if (!strcasecmp(c, "rx_anf_enable")) tciSetOn(C_NOTCH, args);
+  else if (!strcasecmp(c, "split_enable"))  tciSetOn(C_SPLIT, args);
+}
+
+inline void tciTextByte(uint8_t ch) {
+  if (ch == ';') {
+    tciCmd[tciCmdLen] = 0;
+    tciCommand(tciCmd);
+    tciCmdLen = 0;
+  } else if (tciCmdLen < (int)sizeof(tciCmd) - 1) {
+    tciCmd[tciCmdLen++] = (char)ch;
+  }
+}
+
+inline float sampleAt(const uint8_t* d, uint32_t fmt) {
+  switch (fmt) {
+    case 0: { int16_t v; memcpy(&v, d, 2); return v / 32768.0f; }
+    case 1: { int32_t v = d[0] | (d[1] << 8) | (d[2] << 16); if (v & 0x800000) v |= 0xFF000000; return v / 8388608.0f; }
+    case 2: { int32_t v; memcpy(&v, d, 4); return v / 2147483648.0f; }
+    default: { float v; memcpy(&v, d, 4); return v; }
+  }
+}
+
+void fft(float* re, float* im, int n) {
+  for (int i = 1, j = 0; i < n; i++) {
+    int bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { float t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+  }
+  for (int len = 2; len <= n; len <<= 1) {
+    float ang = -2.0f * (float)M_PI / len;
+    float wr = cosf(ang), wi = sinf(ang);
+    for (int i = 0; i < n; i += len) {
+      float cr = 1, ci = 0;
+      for (int k = 0; k < len / 2; k++) {
+        int a = i + k, b = a + len / 2;
+        float tr = re[b] * cr - im[b] * ci;
+        float ti = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - tr; im[b] = im[a] - ti;
+        re[a] += tr;        im[a] += ti;
+        float ncr = cr * wr - ci * wi;
+        ci = cr * wi + ci * wr;
+        cr = ncr;
+      }
+    }
+  }
+}
+
+void runFft() {
+  fft(fRe, fIm, FFT_N);
+  for (int k = 0; k < FFT_N; k++) pwShared[k] = fRe[k] * fRe[k] + fIm[k] * fIm[k];
+  cwTrack();
+  fftPending = true;
+}
+
+// ============================================================================
+// CW decoder (runs in the TCI task on core 0)
+//
+// The strongest tone inside the receive passband is found from the FFT, mixed
+// down to 0 Hz and summed over 5 ms blocks (a ~200 Hz wide filter). The block
+// envelope is compared with adaptive signal / noise levels; mark and space
+// lengths are sorted into dots, dashes and gaps by two self-tuning clusters, so
+// the speed follows the sender (about 8 to 50 WPM).
+// ============================================================================
+volatile bool cwOn = false;
+volatile bool cwLocked = false;          // a usable signal is being decoded
+volatile float cwToneHz = NAN;           // tone offset from the IQ center (IQ domain)
+volatile float cwDitBlocks = 12;         // dit length in 5 ms blocks
+char cwOut[128];                         // decoded text ring
+volatile uint32_t cwOutCount = 0;
+const float CW_BLOCK_MS = 5.0f;
+const float CW_SEARCH_HZ = 1000.0f;   // fallback search window around the dial
+
+struct MorseEntry { const char* code; char ch; };
+const MorseEntry MORSE[] = {
+  {".-", 'A'}, {"-...", 'B'}, {"-.-.", 'C'}, {"-..", 'D'}, {".", 'E'}, {"..-.", 'F'}, {"--.", 'G'},
+  {"....", 'H'}, {"..", 'I'}, {".---", 'J'}, {"-.-", 'K'}, {".-..", 'L'}, {"--", 'M'}, {"-.", 'N'},
+  {"---", 'O'}, {".--.", 'P'}, {"--.-", 'Q'}, {".-.", 'R'}, {"...", 'S'}, {"-", 'T'}, {"..-", 'U'},
+  {"...-", 'V'}, {".--", 'W'}, {"-..-", 'X'}, {"-.--", 'Y'}, {"--..", 'Z'},
+  {"-----", '0'}, {".----", '1'}, {"..---", '2'}, {"...--", '3'}, {"....-", '4'},
+  {".....", '5'}, {"-....", '6'}, {"--...", '7'}, {"---..", '8'}, {"----.", '9'},
+  {".-.-.-", '.'}, {"--..--", ','}, {"..--..", '?'}, {"-..-.", '/'}, {"-...-", '='},
+  {"-....-", '-'}, {".-.-.", '+'}, {".--.-.", '@'},
+};
+
+// task-private state
+float cwNcoRe = 1, cwNcoIm = 0, cwStepRe = 1, cwStepIm = 0, cwCurTone = 0;
+float cwAccRe = 0, cwAccIm = 0;
+int cwAccN = 0;
+float cwAvg[FFT_N];                      // time-averaged power spectrum for tone tracking
+float cwSig = 0, cwNoise = 0;
+float cwDot = 12, cwDash = 36;           // cluster centers, in blocks
+bool cwKey = false, cwWordSpaced = true, cwWasOn = false;
+int cwRun = 0, cwPend = 0;
+char cwCode[8];
+int cwCodeLen = 0;
+
+void cwEmit(char c) {
+  cwOut[cwOutCount % sizeof(cwOut)] = c;
+  cwOutCount = cwOutCount + 1;
+}
+
+void cwEndChar() {
+  if (!cwCodeLen) return;
+  cwCode[cwCodeLen] = 0;
+  char c = '*';
+  for (const MorseEntry& m : MORSE) if (!strcmp(m.code, cwCode)) { c = m.ch; break; }
+  cwEmit(c);
+  cwCodeLen = 0;
+  cwWordSpaced = false;
+}
+
+// Speed: the last 16 mark lengths are split into a short (dot) and a long
+// (dash) group with a 1-D two-means split; that follows the sender within a
+// few elements at any speed. If all recent marks are alike, the old estimate stays.
+float cwMarks[16];
+int cwMarkN = 0, cwMarkIdx = 0;
+
+void cwUpdateSpeed() {
+  float v[16];
+  int n = cwMarkN;
+  for (int i = 0; i < n; i++) v[i] = cwMarks[i];
+  for (int i = 1; i < n; i++) { float t = v[i]; int k = i - 1; while (k >= 0 && v[k] > t) { v[k + 1] = v[k]; k--; } v[k + 1] = t; }
+  float best = -1, lo = 0, hi = 0;
+  for (int split = 1; split < n; split++) {          // maximize the between-group variance
+    float s1 = 0, s2 = 0;
+    for (int i = 0; i < split; i++) s1 += v[i];
+    for (int i = split; i < n; i++) s2 += v[i];
+    float m1 = s1 / split, m2 = s2 / (n - split);
+    float score = (float)split * (n - split) * (m2 - m1) * (m2 - m1);
+    if (score > best) { best = score; lo = m1; hi = m2; }
+  }
+  if (best > 0 && hi > 2.0f * lo) { cwDot = lo; cwDash = hi; }
+  cwDot = constrain(cwDot, 3.0f, 30.0f);              // ~80 .. 8 WPM
+  if (cwDash < 2.0f * cwDot) cwDash = 3.0f * cwDot;
+  cwDitBlocks = 0.5f * (cwDot + cwDash / 3.0f);
+}
+
+void cwMarkEnded(int m) {
+  if (m < 1) return;
+  cwMarks[cwMarkIdx] = m;
+  cwMarkIdx = (cwMarkIdx + 1) % 16;
+  if (cwMarkN < 16) cwMarkN++;
+  cwUpdateSpeed();
+  char sym = m < 0.5f * (cwDot + cwDash) ? '.' : '-';
+  if (cwCodeLen < 7) cwCode[cwCodeLen++] = sym;
+  else cwCodeLen = 0;                                  // garbage, start over
+}
+
+void cwBlock(float power) {
+  float a = sqrtf(power);
+  if (cwNoise <= 0) { cwNoise = a; cwSig = a; }
+  if (a > cwSig) cwSig += 0.4f * (a - cwSig);    else cwSig += 0.004f * (a - cwSig);     // fast attack, ~1 s decay
+  if (a < cwNoise) cwNoise += 0.2f * (a - cwNoise); else cwNoise += 0.0015f * (a - cwNoise);
+  bool valid = cwSig > 3.0f * cwNoise;                 // ~10 dB above the noise
+  cwLocked = valid;
+  float thr = cwNoise + 0.5f * (cwSig - cwNoise);
+  bool on = valid && a > (cwKey ? thr * 0.75f : thr); // hysteresis
+
+  if (on == cwKey) { cwRun += cwPend + 1; cwPend = 0; }
+  else if (++cwPend >= 2) {                            // 10 ms debounce
+    if (cwKey) cwMarkEnded(cwRun);
+    cwKey = on;
+    cwRun = cwPend;
+    cwPend = 0;
+  }
+  if (!cwKey) {
+    float dit = cwDitBlocks;
+    if (cwCodeLen && cwRun > 2.0f * dit) cwEndChar();
+    if (!cwWordSpaced && cwRun > 5.0f * dit) { cwEmit(' '); cwWordSpaced = true; }
+  }
+}
+
+inline void cwSample(float I, float Q) {
+  if (!cwOn) { cwWasOn = false; return; }
+  if (!cwWasOn) {                                      // fresh start
+    cwWasOn = true;
+    cwSig = cwNoise = 0; cwKey = false; cwRun = cwPend = 0; cwCodeLen = 0; cwMarkN = cwMarkIdx = 0;
+    for (int k = 0; k < FFT_N; k++) cwAvg[k] = 0;
+    cwAccRe = cwAccIm = 0; cwAccN = 0; cwToneHz = NAN; cwLocked = false;
+  }
+  float tone = cwToneHz;
+  if (isnan(tone)) return;
+  if (tone != cwCurTone) {
+    cwCurTone = tone;
+    float w = -2.0f * (float)M_PI * tone / iqRate;
+    cwStepRe = cosf(w); cwStepIm = sinf(w);
+  }
+  cwAccRe += I * cwNcoRe - Q * cwNcoIm;                // mix the tone down to 0 Hz
+  cwAccIm += I * cwNcoIm + Q * cwNcoRe;
+  float nr = cwNcoRe * cwStepRe - cwNcoIm * cwStepIm;
+  cwNcoIm = cwNcoRe * cwStepIm + cwNcoIm * cwStepRe;
+  cwNcoRe = nr;
+  int blockN = iqRate / 200;                           // 5 ms
+  if (++cwAccN >= blockN) {
+    cwBlock(cwAccRe * cwAccRe + cwAccIm * cwAccIm);
+    cwAccRe = cwAccIm = 0;
+    cwAccN = 0;
+    float g = 1.5f - 0.5f * (cwNcoRe * cwNcoRe + cwNcoIm * cwNcoIm);   // keep the NCO on the unit circle
+    cwNcoRe *= g; cwNcoIm *= g;
+  }
+}
+
+// strongest bin in [fLo, fHi] (IQ-domain Hz); returns the peak-to-noise ratio
+float cwPeak(float fLo, float fHi, float binHz, int& kb) {
+  int b0 = (int)ceilf(fLo / binHz), b1 = (int)floorf(fHi / binHz);
+  float pmax = 0;
+  kb = 0;
+  for (int b = b0; b <= b1; b++) {
+    if (b <= -FFT_N / 2 || b >= FFT_N / 2) continue;
+    float p = cwAvg[b < 0 ? b + FFT_N : b];
+    if (p > pmax) { pmax = p; kb = b; }
+  }
+  float sum = 0;                                       // noise: everything except the peak +-2 bins
+  int n = 0;
+  for (int b = b0; b <= b1; b++) {
+    if (b <= -FFT_N / 2 || b >= FFT_N / 2 || abs(b - kb) <= 2) continue;
+    sum += cwAvg[b < 0 ? b + FFT_N : b];
+    n++;
+  }
+  if (n < 3 || pmax <= 0) return 0;
+  return pmax / (sum / n + 1e-30f);
+}
+
+// follow the CW signal: the strongest tone in the passband, or within
+// +-CW_SEARCH_HZ of the dial when the passband holds nothing clear
+void cwTrack() {
+  if (!cwOn) return;
+  for (int k = 0; k < FFT_N; k++) cwAvg[k] += 0.25f * (pwShared[k] - cwAvg[k]);
+  float binHz = (float)iqRate / FFT_N;
+  double center = ddsHz > 0 ? (double)ddsHz : (double)rig.freq;
+  float dialOff = (float)((double)rig.freq - center);
+  int lo, hi;
+  passbandHz(lo, hi);
+  float pLo = dialOff + min(lo, -150), pHi = dialOff + max(hi, 150);
+  float wLo = dialOff - CW_SEARCH_HZ, wHi = dialOff + CW_SEARCH_HZ;
+  if (S.inv) { float t = -pHi; pHi = -pLo; pLo = t; t = -wHi; wHi = -wLo; wLo = t; }
+  int kb;
+  float ratio = cwPeak(pLo, pHi, binHz, kb);
+  if (ratio < 10) ratio = cwPeak(wLo, wHi, binHz, kb);
+  if (ratio < 10) return;                               // nothing clear: keep the last tone
+  float pk = cwAvg[kb < 0 ? kb + FFT_N : kb];
+  float f = kb * binHz;
+  float cur = cwToneHz;
+  if (isnan(cur) || fabsf(f - cur) > 2.5f * binHz) {
+    if (!isnan(cur)) {                                 // stay on the current signal unless it faded
+      int cb = (int)lroundf(cur / binHz);
+      if (cb > -FFT_N / 2 && cb < FFT_N / 2 && cwAvg[cb < 0 ? cb + FFT_N : cb] * 4 > pk) return;
+    }
+    cwToneHz = f;
+  } else {
+    cwToneHz = cur + 0.3f * (f - cur);
+  }
+}
+
+inline void iqComplex(float I, float Q) {
+  iqLastMs = millis();
+  cwSample(I, Q);
+  if (!collecting) {
+    if (fftPending || millis() - lastFftMs < WF_LINE_MS) return;
+    collecting = true;
+    fftFill = 0;
+  }
+  fRe[fftFill] = I * win[fftFill];
+  fIm[fftFill] = Q * win[fftFill];
+  if (++fftFill == FFT_N) {
+    collecting = false;
+    lastFftMs = millis();
+    runFft();
+  }
+}
+
+inline void tciBinByte(uint8_t ch) {
+  if (wsMsgPos < 64) {
+    binHdr[wsMsgPos] = ch;
+    if (wsMsgPos == 63) {
+      uint32_t h[16];
+      memcpy(h, binHdr, 64);
+      binIsIq = (h[6] == 0);
+      binFmt = h[2] <= 3 ? h[2] : 3;
+      binCh = h[7] ? h[7] : 2;
+      if (binCh > 4) binCh = 2;
+      binBps = binFmt == 0 ? 2 : (binFmt == 1 ? 3 : 4);
+      if (h[1]) iqRate = h[1];
+      smpPos = 0;
+    }
+    return;
+  }
+  if (!binIsIq || binCh < 2) return;
+  smp[smpPos++] = ch;
+  if (smpPos == binBps * binCh) {
+    iqComplex(sampleAt(smp, binFmt), sampleAt(smp + binBps, binFmt));
+    smpPos = 0;
+  }
+}
+
+void wsFrameDone() {
+  if (wsOpcode == 0x8) { tc.stop(); return; }                       // close
+  if (wsOpcode == 0x9) { wsSend(0xA, wsCtrl, wsCtrlLen); return; }  // ping -> pong
+  if (wsOpcode <= 0x2 && wsFin && wsMsgOp == 0x1) tciCmdLen = 0;    // end of text message
+}
+
+void wsFeed(const uint8_t* b, size_t n) {
+  size_t i = 0;
+  while (i < n) {
+    if (!wsInPayload) {
+      wsHdr[wsHdrPos++] = b[i++];
+      if (wsHdrPos < 2) continue;
+      uint8_t l7 = wsHdr[1] & 0x7F;
+      int need = 2 + (l7 == 126 ? 2 : (l7 == 127 ? 8 : 0)) + ((wsHdr[1] & 0x80) ? 4 : 0);
+      if (wsHdrPos < need) continue;
+      uint64_t len = l7;
+      int p = 2;
+      if (l7 == 126) { len = ((uint64_t)wsHdr[2] << 8) | wsHdr[3]; p = 4; }
+      else if (l7 == 127) { len = 0; for (int k = 0; k < 8; k++) len = (len << 8) | wsHdr[2 + k]; p = 10; }
+      wsMasked = wsHdr[1] & 0x80;
+      if (wsMasked) memcpy(wsMask, wsHdr + p, 4);
+      wsFin = wsHdr[0] & 0x80;
+      wsOpcode = wsHdr[0] & 0x0F;
+      wsHdrPos = 0;
+      wsPayLeft = len;
+      wsFramePos = 0;
+      if (wsOpcode == 0x1 || wsOpcode == 0x2) { wsMsgOp = wsOpcode; wsMsgPos = 0; }
+      if (wsOpcode >= 0x8) wsCtrlLen = 0;
+      if (len == 0) wsFrameDone();
+      else wsInPayload = true;
+    } else {
+      size_t take = n - i;
+      if (take > wsPayLeft) take = (size_t)wsPayLeft;
+      for (size_t k = 0; k < take; k++) {
+        uint8_t c = b[i + k];
+        if (wsMasked) c ^= wsMask[(wsFramePos + k) & 3];
+        if (wsOpcode >= 0x8) { if (wsCtrlLen < 125) wsCtrl[wsCtrlLen++] = c; }
+        else if (wsMsgOp == 0x1) tciTextByte(c);
+        else { tciBinByte(c); wsMsgPos++; }
+      }
+      i += take;
+      wsFramePos += take;
+      wsPayLeft -= take;
+      if (wsPayLeft == 0) { wsInPayload = false; wsFrameDone(); }
+    }
+  }
+}
+
+bool tciConnect() {
+  tc.stop();
+  if (!tc.connect(tciHost, TCI_PORT, 1500)) return false;
+  tc.setNoDelay(true);
+  tc.setTimeout(1500);
+  tc.printf("GET / HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+            tciHost, TCI_PORT);
+  String status = tc.readStringUntil('\n');
+  if (status.indexOf(" 101") < 0) { tc.stop(); return false; }
+  for (int i = 0; i < 40; i++) {                  // skip the rest of the HTTP headers
+    String line = tc.readStringUntil('\n');
+    if (line.length() <= 1) break;
+  }
+  wsHdrPos = 0; wsInPayload = false; wsMsgOp = 0; tciCmdLen = 0;
+  collecting = false; ddsHz = 0;
+  tciUp = true; tciReady = false; iqStarted = false; tciUpAt = millis();
+  tciQTail = tciQHead;                            // drop stale commands
+  return true;
+}
+
+void tciTask(void*) {
+  static uint8_t buf[1460];
+  for (;;) {
+    if (tciRestart) { tc.stop(); tciUp = false; tciRestart = false; tciLastTry = 0; }
+    if (!tciEnabled || WiFi.status() != WL_CONNECTED) {
+      if (tc.connected()) tc.stop();
+      tciUp = false;
+      vTaskDelay(pdMS_TO_TICKS(200));
+      continue;
+    }
+    if (!tc.connected()) {
+      tciUp = false;
+      tciQTail = tciQHead;
+      if (rig.online && millis() - tciLastTry > 5000) { tciLastTry = millis(); tciConnect(); }
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
+    int got = 0;
+    while (tc.available() > 0 && got < 16384) {
+      int r = tc.read(buf, sizeof buf);
+      if (r <= 0) break;
+      wsFeed(buf, r);
+      got += r;
+    }
+    if (tciUp) {
+      bool ready = tciReady || millis() - tciUpAt > 1500;   // some servers send no READY
+      if (ready && iqWanted && !iqStarted) tciStartIq();
+      else if (!iqWanted && iqStarted) { tciSend("iq_stop:0;"); iqStarted = false; }
+      while (tciQTail != tciQHead) {
+        tciSend(tciOutQ[tciQTail]);
+        tciQTail = (tciQTail + 1) % TCI_Q;
+      }
+    }
+    vTaskDelay(1);
+  }
+}
+
+// ============================================================================
+// Operator controls: logic
+// ============================================================================
+bool isCwMode() { return !strncmp(curMode(), "CW", 2); }
+bool isDigMode() { const char* m = curMode(); return !strncmp(m, "DIG", 3) || isJeOnlyMode(m); }
+int modeFamily() { return isCwMode() ? 1 : (isDigMode() ? 2 : 0); }
+const Page* curPages() { return isCwMode() ? PAGES_CW : (isDigMode() ? PAGES_DIG : PAGES_STD); }
+
+int ft8Count = 0;                // decodes in the list (filled by the WSJT-X UDP listener)
+bool ft8Unseen = false;          // new decodes since the list was last opened
+bool scopeReset = false;
+void updateIqWanted() { iqWanted = S.wf || cwOn; }
+int cwWpm() { return (int)lroundf(1200.0f / (cwDitBlocks * CW_BLOCK_MS)); }
+
+bool rigHas(const String& list, const char* name) {
+  if (!capsKnown) return true;                    // unknown: offer it, errors are harmless
+  String hay = " " + list + " ";
+  return hay.indexOf(String(" ") + name + " ") >= 0;
+}
+
+bool ctlSupported(int id) {
+  const Ctl& c = CTL[id];
+  // in jeSDR's own data modes the filter belongs to the decoder; a Hamlib "M USB <width>"
+  // would also drop the radio out of FT8
+  if (c.kind == K_FILTER && isJeOnlyMode(curMode())) return false;
+  if (DEMO_MODE) return true;
+  switch (c.kind) {
+    case K_LEVEL: case K_AGC:      return rigHas(rigLevels, c.name);
+    case K_CONSOLE:                return consoleOk;
+    case K_FUNC:                   return rigHas(rigFuncs, c.name);
+    case K_TCIFUNC: case K_OFFSET: return tciUp;
+    default:                       return true;
+  }
+}
+
+const char* agcName(int v) {
+  switch (v) {
+    case 0: return "OFF"; case 1: return "SFAST"; case 2: return "FAST"; case 3: return "SLOW";
+    case 4: return "USER"; case 5: return "MED"; case 6: return "AUTO";
+  }
+  return "--";
+}
+
+String bwText(int pb) {
+  char b[12];
+  if (pb >= 1000) snprintf(b, sizeof b, "%.1fk", pb / 1000.0f);
+  else snprintf(b, sizeof b, "%d", pb);
+  return String(b);
+}
+
+String ctlValue(int id, bool longForm) {
+  const Ctl& c = CTL[id];
+  if (!ctlSupported(id)) return "n/a";
+  switch (c.kind) {
+    case K_LEVEL: case K_CONSOLE:
+      if (!c.known) return "--";
+      if (c.isFloat) return String((int)lroundf(c.value * 100)) + "%";
+      return String((int)lroundf(c.value)) + (longForm ? c.unit : "");
+    case K_FUNC: case K_TCIFUNC: case K_SPLIT:
+      if (!c.known) return "--";
+      return c.on ? "ON" : "OFF";
+    case K_AGC:
+      return c.known ? agcName((int)c.value) : "--";
+    case K_FILTER:
+      return bwText(rig.passband);
+    case K_LOCAL:
+      if (!cwOn) return "OFF";
+      return cwLocked ? String(cwWpm()) + (longForm ? " wpm" : "w") : String("ON");
+    case K_ACTION:
+      if (id == C_MACRO) return macroSetName(false);
+      return ft8Count ? String(ft8Count) : String("--");
+    case K_OFFSET: {
+      if (!c.on && !longForm) return "OFF";
+      char b[16];
+      snprintf(b, sizeof b, "%+d%s", c.offset, longForm ? " Hz" : "");
+      return String(b);
+    }
+  }
+  return "";
+}
+
+bool ctlActive(int id) {
+  const Ctl& c = CTL[id];
+  if (c.kind == K_LOCAL)  return cwOn;
+  if (c.kind == K_ACTION) return id == C_FT8 && ft8Unseen;
+  return (c.kind == K_FUNC || c.kind == K_TCIFUNC || c.kind == K_SPLIT || c.kind == K_OFFSET) && c.known && c.on;
+}
+
+void ctlSendLevel(int id) {
+  Ctl& c = CTL[id];
+  if (c.kind == K_CONSOLE) {                      // coalesced: the console task sends the latest value
+    conIfPending = (int)lroundf(c.value);
+    conIfAt = millis();
+    return;
+  }
+  char cmd[48];
+  if (c.isFloat) snprintf(cmd, sizeof cmd, "L %s %.2f", c.name, c.value);
+  else snprintf(cmd, sizeof cmd, "L %s %d", c.name, (int)lroundf(c.value));
+  rigSet(cmd);
+}
+
+void ctlSendOffset(int id) {
+  Ctl& c = CTL[id];
+  char cmd[48];
+  snprintf(cmd, sizeof cmd, "%s_offset:0,%d;", c.name, c.offset);
+  tciQueue(cmd);
+  snprintf(cmd, sizeof cmd, "%s_enable:0,%s;", c.name, c.on ? "true" : "false");
+  tciQueue(cmd);
+}
+
+void levelRange(const Ctl& c, float& mn, float& mx, float& step) {
+  if (c.isFloat) { mn = 0; mx = 1; step = 0.05f; }
+  else { mn = c.minV; mx = c.maxV; step = c.stepV; }
+}
+
+void ctlStep(int id, int dir) {
+  Ctl& c = CTL[id];
+  if (c.kind == K_LEVEL || c.kind == K_CONSOLE) {
+    float mn, mx, step;
+    levelRange(c, mn, mx, step);
+    c.value = constrain(c.value + dir * step, mn, mx);
+    c.known = true;
+    ctlSendLevel(id);
+  } else if (c.kind == K_OFFSET) {
+    c.offset = constrain(c.offset + dir * (int)c.stepV, (int)c.minV, (int)c.maxV);
+    c.on = c.known = true;
+    ctlSendOffset(id);
+  }
+  dCtl = dSub = dPanel = true;
+}
+
+void ctlSetFraction(int id, float t) {
+  Ctl& c = CTL[id];
+  t = constrain(t, 0.0f, 1.0f);
+  if (c.kind == K_LEVEL || c.kind == K_CONSOLE) {
+    float mn, mx, step;
+    levelRange(c, mn, mx, step);
+    if (c.isFloat) step = 0.01f;
+    c.value = constrain(roundf((mn + t * (mx - mn)) / step) * step, mn, mx);
+    c.known = true;
+    ctlSendLevel(id);
+  } else if (c.kind == K_OFFSET) {
+    c.offset = (int)(c.minV + t * (c.maxV - c.minV)) / 10 * 10;
+    c.on = c.known = true;
+    ctlSendOffset(id);
+  }
+  dCtl = dSub = dPanel = true;
+}
+
+void filterPresets(const int*& p, int& n) {
+  static const int SSB[] = {1800, 2100, 2400, 2700, 3000};
+  static const int CWP[] = {250, 500, 800, 1200, 2400};
+  static const int AMP[] = {4000, 6000, 9000};
+  static const int FMP[] = {10000, 15000};
+  if (isCwMode())                   { p = CWP; n = 5; }
+  else if (!strcmp(rig.mode, "AM")) { p = AMP; n = 3; }
+  else if (!strcmp(rig.mode, "FM")) { p = FMP; n = 2; }
+  else                              { p = SSB; n = 5; }
+}
+
+void openPanel(int id) {
+  panelCtl = id;
+  panelTouched = millis();
+  dCtl = dPanel = true;
+}
+
+void closePanel() {
+  if (panelCtl < 0) return;
+  panelCtl = -1;
+  dCtl = true;
+  scopeRepaint = true;
+}
+
+void ctlTap(int id) {
+  if (id < 0 || !ctlSupported(id)) return;
+  Ctl& c = CTL[id];
+  char cmd[48];
+  switch (c.kind) {
+    case K_LEVEL: case K_OFFSET: case K_CONSOLE:
+      if (panelCtl == id) closePanel(); else openPanel(id);
+      return;
+    case K_FUNC:
+      c.on = !c.on; c.known = true;
+      snprintf(cmd, sizeof cmd, "U %s %d", c.name, c.on ? 1 : 0);
+      rigSet(cmd);
+      break;
+    case K_TCIFUNC:
+      c.on = !c.on; c.known = true;
+      snprintf(cmd, sizeof cmd, "%s:0,%s;", c.name, c.on ? "true" : "false");
+      tciQueue(cmd);
+      break;
+    case K_AGC: {
+      const int seq[] = {2, 5, 3, 0};             // FAST, MED, SLOW, OFF
+      int i = 0;
+      while (i < 4 && seq[i] != (int)c.value) i++;
+      c.value = seq[(i + 1) % 4];
+      c.known = true;
+      snprintf(cmd, sizeof cmd, "L AGC %d", (int)c.value);
+      rigSet(cmd);
+      break;
+    }
+    case K_FILTER: {
+      const int* p; int n;
+      filterPresets(p, n);
+      int i = 0;
+      while (i < n && p[i] <= rig.passband) i++;
+      rig.passband = p[i % n];
+      snprintf(cmd, sizeof cmd, "M %s %d", rig.mode, rig.passband);
+      rigSet(cmd);
+      break;
+    }
+    case K_SPLIT:
+      c.on = !c.on; c.known = true;
+      rigSet(c.on ? "S 1 VFOB" : "S 0 VFOA");
+      break;
+    case K_LOCAL:                                   // CW decoder on / off
+      cwOn = !cwOn;
+      updateIqWanted();
+      scopeReset = true;
+      break;
+    case K_ACTION:                                  // FT8 decode list / macros screen
+      if (id == C_MACRO) showMacros(); else showDecodes();
+      return;
+  }
+  dCtl = dSub = true;
+  if (wfMode()) scopeRepaint = true;
+}
+
+// read one control back from rigctld; marks the UI dirty only if something changed
+void ctlRead(int id) {
+  Ctl& c = CTL[id];
+  String r[2];
+  char cmd[40];
+  float oldV = c.value; bool oldOn = c.on, oldKnown = c.known;
+  switch (c.kind) {
+    case K_LEVEL: case K_AGC:
+      snprintf(cmd, sizeof cmd, "l %s", c.name);
+      if (rigQuery(cmd, r, 1) != RIG_OK) return;
+      if (c.kind == K_LEVEL) c.isFloat = r[0].indexOf(".") >= 0;
+      c.value = r[0].toFloat();
+      break;
+    case K_FUNC:
+      snprintf(cmd, sizeof cmd, "u %s", c.name);
+      if (rigQuery(cmd, r, 1) != RIG_OK) return;
+      c.on = r[0].toInt() != 0;
+      break;
+    case K_SPLIT:
+      if (rigQuery("s", r, 2) != RIG_OK) return;
+      c.on = r[0].toInt() != 0;
+      break;
+    default:
+      return;
+  }
+  c.known = true;
+  if (c.value != oldV || c.on != oldOn || !oldKnown) {
+    dCtl = dSub = true;
+    if (panelCtl == id) dPanel = true;
+  }
+}
+
+void discoverCaps() {
+  String r[1];
+  RigResult a = rigQuery("L ?", r, 1);
+  if (a == RIG_OK) rigLevels = r[0];
+  RigResult b = rigQuery("U ?", r, 1);
+  if (b == RIG_OK) rigFuncs = r[0];
+  if (a == RIG_TIMEOUT || b == RIG_TIMEOUT) return;          // try again next round
+  capsKnown = (a == RIG_OK && b == RIG_OK);
+  capsPending = false;
+  Serial.printf("rigctld levels: %s\nrigctld funcs: %s\n", rigLevels.c_str(), rigFuncs.c_str());
+  dCtl = true;
+}
+
+// round-robin: the visible page plus the controls shown as status badges
+void pollNextCtl() {
+  static uint8_t rr = 0;
+  int list[8], n = 0;
+  const Page& pg = curPages()[pageIdx];
+  for (int i = 0; i < 4; i++) if (pg.ids[i] >= 0) list[n++] = pg.ids[i];
+  const int extra[] = {C_NR, C_NB, C_AGC, C_SPLIT};
+  for (int e : extra) {
+    bool dup = false;
+    for (int k = 0; k < n; k++) if (list[k] == e) dup = true;
+    if (!dup) list[n++] = e;
+  }
+  for (int tries = 0; tries < n; tries++) {
+    int id = list[rr++ % n];
+    CtlKind k = CTL[id].kind;
+    if (k != K_LEVEL && k != K_FUNC && k != K_AGC && k != K_SPLIT) continue;
+    if (!ctlSupported(id)) continue;
+    if (id == panelCtl && millis() - panelTouched < 1500) continue;   // don't fight the user
+    ctlRead(id);
+    return;
+  }
+}
+
+void demoControls() {
+  for (int i = 0; i < C_COUNT; i++) CTL[i].known = true;
+  CTL[C_VOL].value = 0.6f;  CTL[C_IFG].value = 60;  CTL[C_AGC].value = 5;
+  CTL[C_SQL].value = 0.0f;  CTL[C_DRIVE].value = 0.8f; CTL[C_MIC].value = 0.5f;
+  CTL[C_WPM].value = 20;    CTL[C_NR].on = true;
+}
+
+// ============================================================================
+// jeSDR console client (TCP 8081), own task on core 0
+//
+// The console takes one connection at a time, so the task uses short sessions:
+// connect, send any queued commands plus "?MODE", read the "MODE <name>" reply,
+// hang up. Every ~2 s while the radio is reachable, at once when a command is queued.
+// It also adds this display to jeSDR's WSJTX_UDP list (append only) so FT8
+// decodes are sent here.
+// ============================================================================
+const int CON_Q = 6;
+char conQ[CON_Q][160];
+volatile uint8_t conQHead = 0, conQTail = 0;
+volatile bool conRestart = false;
+char conHost[64] = RIG_HOST;
+
+void consoleQueue(const char* s) {
+  if (DEMO_MODE) return;
+  uint8_t n = (conQHead + 1) % CON_Q;
+  if (n == conQTail) return;
+  strncpy(conQ[conQHead], s, 159);
+  conQ[conQHead][159] = 0;
+  conQHead = n;
+}
+
+// one console session; with `want`, waits for the reply line starting with it
+bool consoleExchange(const char* text, const char* want, char* out, int outLen) {
+  WiFiClient c;
+  if (!c.connect(conHost, CONSOLE_PORT, 800)) return false;
+  c.setNoDelay(true);
+  c.setTimeout(500);
+  String banner = c.readStringUntil('\n');        // "jesdr <version>"
+  if (banner.indexOf("in use") >= 0) { c.stop(); return false; }
+  c.print(text);
+  bool ok = (want == nullptr);
+  size_t wl = want ? strlen(want) : 0;
+  uint32_t t0 = millis();
+  while (want && millis() - t0 < 1200) {
+    String l = c.readStringUntil('\n');
+    if (!l.length()) break;
+    l.trim();
+    if (!strncasecmp(l.c_str(), want, wl) && (l.length() == wl || l.charAt(wl) == ' ')) {
+      strncpy(out, l.c_str(), outLen - 1);
+      out[outLen - 1] = 0;
+      ok = true;
+      break;
+    }
+  }
+  if (!want) delay(80);                           // let the radio read the commands first
+  c.stop();
+  return ok;
+}
+
+void registerFeed() {
+  feedTried = true;
+  String me = WiFi.localIP().toString() + ":" + WSJTX_UDP_PORT;
+  char line[200];
+  if (!consoleExchange("?WSJTX_UDP\n", "WSJTX_UDP", line, sizeof line)) return;
+  String list = String(line + 9);
+  list.trim();
+  if (list.indexOf(me) >= 0) { feedRegistered = true; return; }
+  if (list.length()) list += ";";                 // keep everyone else's destinations
+  list += me;
+  String cmd = "WSJTX_UDP " + list + "\n";
+  if (consoleExchange(cmd.c_str(), nullptr, nullptr, 0)) {
+    feedRegistered = true;
+    Serial.printf("jeSDR WSJTX_UDP is now: %s\n", list.c_str());
+  }
+}
+
+// ----- macros, loaded from jeSDR's own settings (CWM1-8, RTM1-8, MYCALL, MYGRID) -----
+char cwMacro[8][100];
+char rtMacro[8][100];
+char myCall[16] = "";
+char myGrid[10] = "";
+volatile bool macroFetch = false;
+volatile bool macrosLoaded = false;
+volatile bool macroDirty = false;
+volatile int conIfPending = -1;   // IF gain waiting to be sent, -1 = none
+volatile uint32_t conIfAt = 0;    // last local change (don't let a poll overwrite it)
+
+void initMacroDefaults() {
+  // CW: jeSDR's documented defaults. RTTY/PSK: jeSDR's CQ default plus fallbacks
+  // used only until the radio's own macros have been read.
+  const char* cw[8] = {"CQ|CQ CQ CQ DE {MYCALL} {MYCALL} K", "ANS|{CALL} DE {MYCALL} {MYCALL} K",
+                       "RPT|{CALL} TU UR {RST} {RST} 73 DE {MYCALL} K", "TU|{CALL} TU 73 DE {MYCALL} SK",
+                       "QRZ|QRZ? DE {MYCALL} K", "AGN|AGN? K", "GRID|{CALL} GRID {MYGRID} {MYGRID} K", "MYCALL|{MYCALL}"};
+  const char* rt[8] = {"CQ|CQ CQ CQ DE {MYCALL} {MYCALL} {MYCALL} K", "ANS|{CALL} {CALL} DE {MYCALL} {MYCALL} K",
+                       "RPT|{CALL} DE {MYCALL} UR {RST} {RST} K", "TU|{CALL} TU 73 DE {MYCALL} SK",
+                       "QRZ|QRZ? DE {MYCALL} K", "AGN|AGN? AGN? K", "TEST|TEST {MYCALL} {MYCALL} TEST",
+                       "EXCH|{CALL} {RST} {RST} {MYCALL}"};
+  for (int i = 0; i < 8; i++) {
+    strncpy(cwMacro[i], cw[i], 99); cwMacro[i][99] = 0;
+    strncpy(rtMacro[i], rt[i], 99); rtMacro[i][99] = 0;
+  }
+}
+
+void fetchMacros() {
+  static const char* names[18] = {"CWM1", "CWM2", "CWM3", "CWM4", "CWM5", "CWM6", "CWM7", "CWM8",
+                                  "RTM1", "RTM2", "RTM3", "RTM4", "RTM5", "RTM6", "RTM7", "RTM8",
+                                  "MYCALL", "MYGRID"};
+  WiFiClient c;
+  if (!c.connect(conHost, CONSOLE_PORT, 800)) return;
+  c.setNoDelay(true);
+  c.setTimeout(500);
+  String banner = c.readStringUntil('\n');
+  if (banner.indexOf("in use") >= 0) { c.stop(); return; }
+  String q;
+  for (int i = 0; i < 18; i++) { q += "?"; q += names[i]; q += "\n"; }
+  c.print(q.c_str());
+  int found = 0;
+  uint32_t t0 = millis();
+  while (found < 18 && millis() - t0 < 2500) {
+    String l = c.readStringUntil('\n');
+    if (!l.length()) break;
+    l.trim();
+    for (int i = 0; i < 18; i++) {
+      size_t n = strlen(names[i]);
+      if (strncasecmp(l.c_str(), names[i], n) || (l.length() != n && l.charAt(n) != ' ')) continue;
+      const char* v = l.c_str() + n;
+      while (*v == ' ') v++;
+      char* dst = i < 8 ? cwMacro[i] : (i < 16 ? rtMacro[i - 8] : (i == 16 ? myCall : myGrid));
+      size_t cap = i < 16 ? 100 : (i == 16 ? sizeof myCall : sizeof myGrid);
+      if (i < 16 && !*v) break;                   // keep the default for an empty macro
+      strncpy(dst, v, cap - 1);
+      dst[cap - 1] = 0;
+      found++;
+      break;
+    }
+  }
+  c.stop();
+  if (found) { macrosLoaded = true; macroDirty = true; }
+}
+
+// poll session: queued commands, then "?MODE" and "?IF"; false if the console didn't answer
+bool consolePoll(const char* text, char* modeLine, int ml, char* ifLine, int il) {
+  modeLine[0] = ifLine[0] = 0;
+  WiFiClient c;
+  if (!c.connect(conHost, CONSOLE_PORT, 800)) return false;
+  c.setNoDelay(true);
+  c.setTimeout(500);
+  String banner = c.readStringUntil('\n');
+  if (banner.indexOf("in use") >= 0) { c.stop(); return false; }
+  c.print(text);
+  uint32_t t0 = millis();
+  while (millis() - t0 < 1200 && !(modeLine[0] && ifLine[0])) {
+    String l = c.readStringUntil('\n');
+    if (!l.length()) break;
+    l.trim();
+    if (!strncasecmp(l.c_str(), "MODE ", 5)) { strncpy(modeLine, l.c_str(), ml - 1); modeLine[ml - 1] = 0; }
+    else if (!strncasecmp(l.c_str(), "IF ", 3)) { strncpy(ifLine, l.c_str(), il - 1); ifLine[il - 1] = 0; }
+  }
+  c.stop();
+  return modeLine[0] != 0;
+}
+
+void consoleTask(void*) {
+  uint32_t lastPoll = 0, interval = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(50));
+    if (conRestart) {
+      conRestart = false;
+      consoleOk = false;
+      feedRegistered = feedTried = false;
+      interval = 0;
+    }
+    if (WiFi.status() != WL_CONNECTED || !rig.online) continue;
+    if (macroFetch) { macroFetch = false; fetchMacros(); }
+    bool pending = conQTail != conQHead || conIfPending >= 0;
+    if (!pending && millis() - lastPoll < interval) continue;
+    lastPoll = millis();
+
+    char text[1100];
+    int o = 0;
+    while (conQTail != conQHead && o < 900) {
+      o += snprintf(text + o, sizeof text - o, "%s\n", conQ[conQTail]);
+      conQTail = (conQTail + 1) % CON_Q;
+    }
+    int ifSet = conIfPending;
+    conIfPending = -1;
+    if (ifSet >= 0) o += snprintf(text + o, sizeof text - o, "IF %d\n", ifSet);
+    snprintf(text + o, sizeof text - o, "?MODE\n?IF\n");
+    char line[64], ifl[32];
+    if (consolePoll(text, line, sizeof line, ifl, sizeof ifl)) {
+      if (ifl[0] && millis() - conIfAt > 2500) {  // "IF 60"
+        int v = atoi(ifl + 3);
+        Ctl& g = CTL[C_IFG];
+        if (!g.known || (int)g.value != v) { g.value = v; g.known = true; ctlTciDirty = true; }
+      }
+      char m[10];
+      const char* v = line + 4;
+      while (*v == ' ') v++;
+      int k = 0;
+      while (*v && *v != ' ' && k < 9) m[k++] = toupper(*v++);
+      m[k] = 0;
+      if (k && strcmp(m, jmode)) { strncpy(jmode, m, sizeof jmode - 1); jmodeChanged = true; }
+      if (!consoleOk) { consoleOk = true; jmodeChanged = true; }
+      interval = 2000;
+      if (AUTO_WSJTX_FEED && !feedTried) registerFeed();
+    } else {
+      if (consoleOk) { consoleOk = false; jmodeChanged = true; }
+      interval = 10000;                           // console off, busy, or an older jeSDR
+    }
+  }
+}
+
+// ============================================================================
+// Waterfall rendering (UI side, core 1)
+// ============================================================================
+float rowDb[320];
+float spec[320];
+float noiseFloor = -100;
+bool wfStatsInit = false;
+bool lastWfMode = false;
+
+bool wfMode() {
+  if (!S.wf) return false;
+  if (DEMO_MODE) return true;
+  return iqLastMs && millis() - iqLastMs < 3000;
+}
+
+void passbandHz(int& lo, int& hi) {
+  int pb = rig.passband > 0 ? rig.passband : 2700;
+  if (!strcmp(rig.mode, "USB") || !strncmp(rig.mode, "PKTUSB", 6) || !strcmp(rig.mode, "DIGU")) { lo = 0; hi = pb; }
+  else if (!strcmp(rig.mode, "LSB") || !strncmp(rig.mode, "PKTLSB", 6) || !strcmp(rig.mode, "DIGL")) { lo = -pb; hi = 0; }
+  else { lo = -pb / 2; hi = pb / 2; }
+}
+
+const int CW_STRIP_H = 12;
+int cwStripH() { return cwOn ? CW_STRIP_H : 0; }
+
+// decoded CW text along the bottom of the scope area
+void drawCwStrip() {
+  if (!cwOn) return;
+  int h = CW_STRIP_H, y = L.scoH - h;
+  sprScope.fillRect(0, y, L.W, h, C_PANEL);
+  sprScope.drawFastHLine(0, y, L.W, C_EDGE);
+  char lbl[16];
+  bool lock = cwLocked;
+  if (lock) snprintf(lbl, sizeof lbl, "CW %2dwpm", cwWpm());
+  else snprintf(lbl, sizeof lbl, "CW  --  ");
+  sprScope.setTextDatum(ML_DATUM);
+  sprScope.setTextColor(lock ? C_AMBER : C_DIM);
+  int lw = sprScope.drawString(lbl, 3, y + h / 2 + 1, 1) + 6;
+  uint32_t total = cwOutCount;
+  int n = min((int)((L.W - lw - 6) / 6), 63);
+  if ((uint32_t)n > total) n = (int)total;
+  char t[64];
+  for (int k = 0; k < n; k++) t[k] = cwOut[(total - n + k) % sizeof(cwOut)];
+  t[n] = 0;
+  sprScope.setTextColor(C_TEXT);
+  sprScope.drawString(t, 3 + lw, y + h / 2 + 1, 1);
+}
+
+void drawSpectrumPart() {
+  const int W = L.W, sh = L.specH;
+  float span = SPANS[S.spanIdx];
+  float pxHz = span / W;
+  sprScope.fillRect(0, 0, W, sh, C_BG);
+
+  int lo, hi;
+  passbandHz(lo, hi);
+  int xa = W / 2 + (int)(lo / pxHz), xb = W / 2 + (int)(hi / pxHz);
+  xa = constrain(xa, 0, W - 1); xb = constrain(xb, 0, W - 1);
+  if (xb > xa) sprScope.fillRect(xa, 0, xb - xa, sh, C_PASS);
+
+  float top = noiseFloor + 55, bot = noiseFloor - 8;
+  int prevY = -1;
+  for (int x = 0; x < W; x++) {
+    if (isnan(spec[x])) { prevY = -1; continue; }
+    int y = (sh - 1) - (int)((spec[x] - bot) * (sh - 1) / (top - bot));
+    y = constrain(y, 0, sh - 1);
+    sprScope.drawFastVLine(x, y, sh - y, C_SPECFIL);
+    if (prevY >= 0) sprScope.drawLine(x - 1, prevY, x, y, C_ACCENT);
+    else sprScope.drawPixel(x, y, C_ACCENT);
+    prevY = y;
+  }
+  for (int y = 0; y < sh; y += 4) sprScope.drawFastVLine(W / 2, y, 2, rig.ptt ? C_RED : C_TEXT);
+
+  char lbl[12];
+  int halfK = (int)(span / 2000);
+  sprScope.setTextColor(C_DIM);
+  sprScope.setTextDatum(TL_DATUM);
+  snprintf(lbl, sizeof lbl, "-%dk", halfK);
+  sprScope.drawString(lbl, 2, 1, 1);
+  sprScope.setTextDatum(TR_DATUM);
+  snprintf(lbl, sizeof lbl, "+%dk", halfK);
+  sprScope.drawString(lbl, W - 2, 1, 1);
+  sprScope.drawFastHLine(0, sh - 1, W, C_GRID);
+
+  // CW decoder: mark the tone it is following
+  float tone = cwToneHz;
+  if (cwOn && !isnan(tone)) {
+    double center = ddsHz > 0 ? (double)ddsHz : (double)rig.freq;
+    double trueHz = center + (S.inv ? -tone : tone);
+    int tx = W / 2 + (int)((trueHz - (double)rig.freq) / pxHz);
+    if (tx >= 3 && tx < W - 3) sprScope.fillTriangle(tx - 4, 0, tx + 4, 0, tx, 6, cwLocked ? C_AMBER : C_DIM);
+  }
+}
+
+// new waterfall row in rowDb[] (dB per pixel, NAN = outside the IQ bandwidth)
+void wfLine() {
+  const int W = L.W;
+  float sum = 0; int n = 0;
+  for (int x = 0; x < W; x++) if (!isnan(rowDb[x])) { sum += rowDb[x]; n++; }
+  if (n) {
+    float mean = sum / n;
+    noiseFloor = wfStatsInit ? noiseFloor * 0.92f + mean * 0.08f : mean;
+  }
+  for (int x = 0; x < W; x++) {
+    if (isnan(rowDb[x])) spec[x] = NAN;
+    else spec[x] = (wfStatsInit && !isnan(spec[x])) ? spec[x] * 0.55f + rowDb[x] * 0.45f : rowDb[x];
+  }
+  wfStatsInit = true;
+  if (screen != SCR_MAIN || !wfMode()) return;
+
+  const int sh = L.specH, wh = L.scoH - sh;
+  sprScope.setScrollRect(0, sh, W, wh - cwStripH(), C_BG);
+  sprScope.scroll(0, 1);
+  for (int x = 0; x < W; x++) {
+    uint16_t c = isnan(rowDb[x]) ? C_BG : heat((rowDb[x] - noiseFloor - 2) / WF_RANGE_DB);
+    sprScope.drawPixel(x, sh, c);
+  }
+  drawSpectrumPart();
+  drawCwStrip();
+  if (panelCtl < 0) sprScope.pushSprite(0, L.scoY);
+}
+
+// convert the FFT power spectrum to one row of pixels around the dial
+void fftToRow() {
+  const int W = L.W;
+  float binHz = (float)iqRate / FFT_N;
+  float pxHz = (float)SPANS[S.spanIdx] / W;
+  double center = ddsHz > 0 ? (double)ddsHz : (double)rig.freq;
+  double dialOff = (double)rig.freq - center;
+  for (int x = 0; x < W; x++) {
+    float fLo = (float)(dialOff + (x - W / 2) * pxHz);
+    float fHi = fLo + pxHz;
+    if (S.inv) { float a = -fHi; fHi = -fLo; fLo = a; }
+    int b0 = (int)floorf(fLo / binHz + 0.5f);
+    int b1 = (int)floorf(fHi / binHz + 0.5f);
+    if (b1 < b0) b1 = b0;
+    float best = 0; bool any = false;
+    for (int b = b0; b <= b1; b++) {
+      if (b <= -FFT_N / 2 || b >= FFT_N / 2) continue;
+      int idx = b < 0 ? b + FFT_N : b;
+      if (!any || pwShared[idx] > best) best = pwShared[idx];
+      any = true;
+    }
+    rowDb[x] = any ? 10.0f * log10f(best + 1e-20f) : NAN;
+  }
+  fftPending = false;
+  wfLine();
+}
+
+// demo: a few drifting carriers and SSB signals on noise
+// demo: a synthetic CW signal ("CQ CQ DE N0CALL K") at 20 WPM for the decoder
+void demoCw() {
+  static const char* text = "CQ CQ DE N0CALL N0CALL K   ";
+  static int ci = 0, ei = 0, remain = 0;
+  static bool keyed = false;
+  static char elems[16];
+  static int nel = 0;
+  static uint32_t last = 0;
+  if (!cwOn) return;
+  cwToneHz = 600;                                   // pretend tone offset
+  uint32_t now = millis();
+  int blocks = (int)((now - last) / CW_BLOCK_MS);
+  if (blocks <= 0) return;
+  last += (uint32_t)(blocks * CW_BLOCK_MS);
+  if (blocks > 40) blocks = 40;
+  const int dit = 12;                               // 60 ms = 20 WPM
+  for (int b = 0; b < blocks; b++) {
+    if (remain <= 0) {
+      if (ei >= nel) {                              // next character
+        char c = text[ci++ % strlen(text)];
+        nel = 0; ei = 0;
+        if (c == ' ') { elems[nel++] = 'w'; }
+        else for (const MorseEntry& m : MORSE) if (m.ch == c) { for (const char* q = m.code; *q; q++) { elems[nel++] = *q; elems[nel++] = 'g'; } elems[nel - 1] = 'c'; break; }
+      }
+      char e = elems[ei++];
+      keyed = (e == '.' || e == '-');
+      remain = e == '.' ? dit : e == '-' ? 3 * dit : e == 'g' ? dit : e == 'c' ? 3 * dit : 4 * dit;
+    }
+    remain--;
+    float noise = (float)random(0, 100) / 100.0f;
+    cwBlock(keyed ? 25.0f + noise : noise * 1.5f);
+  }
+}
+
+void demoRow() {
+  static float t = 0;
+  t += 0.05f;
+  const int W = L.W;
+  float pxHz = (float)SPANS[S.spanIdx] / W;
+  for (int x = 0; x < W; x++) {
+    double absF = rig.freq + (x - W / 2) * (double)pxHz;
+    long k = lround(absF / 3000.0);
+    double cf = k * 3000.0 + ((k * 7919L) % 1200) - 600;
+    float level = -110 + random(-40, 40) / 10.0f;
+    float on = sinf(t * 0.7f + k);
+    if (on > 0.15f) {
+      double d = fabs(absF - cf);
+      double bw = (k % 3 == 0) ? 1300.0 : 70.0;
+      if (d < bw) level = max(level, (float)(-72 + 18 * on - (d / bw) * 10 + random(-30, 30) / 10.0f));
+    }
+    rowDb[x] = level;
+  }
+  wfLine();
+}
+
+// ============================================================================
+// Main screen drawing
+// ============================================================================
+struct DigitBox { int16_t x0, x1; uint32_t place; };
+DigitBox digits[10];
+int nDigits = 0;
+
+void drawButton(const Rect& r, const char* caption, const char* value) {
+  tft.fillRoundRect(r.x, r.y, r.w, r.h, 6, C_PANEL);
+  tft.drawRoundRect(r.x, r.y, r.w, r.h, 6, C_ACCENT);
+  tft.setTextDatum(TC_DATUM);
+  tft.setTextColor(C_DIM, C_PANEL);
+  tft.drawString(caption, r.x + r.w / 2, r.y + 3, 1);
+  tft.setFreeFont(&FreeSansBold9pt7b);
+  tft.setTextColor(C_TEXT);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString(value, r.x + r.w / 2, r.y + r.h / 2 + 5);
+  tft.setTextFont(1);
+}
+
+void drawHeader() {
+  int b = bandIndex(rig.freq);
+  drawButton(L.band, "BAND", b >= 0 ? BANDS[b].name : "--");
+  drawButton(L.mode, "MODE", curMode());
+
+  sprFreq.fillSprite(C_BG);
+  char big[12], small[6];
+  uint32_t f = rig.freq;
+  snprintf(big, sizeof big, "%lu.%03lu", (unsigned long)(f / 1000000), (unsigned long)((f / 1000) % 1000));
+  snprintf(small, sizeof small, ".%03lu", (unsigned long)(f % 1000));
+
+  sprFreq.setFreeFont(&FreeSansBold18pt7b);
+  int wb = sprFreq.textWidth(big);
+  sprFreq.setFreeFont(&FreeSansBold12pt7b);
+  int ws = sprFreq.textWidth(small);
+
+  int x = L.portrait ? (L.freq.w - wb - ws) / 2 : L.freq.w - 6 - wb - ws;
+  const int base = 30;
+  uint16_t col = rig.ptt ? C_RED : (locked ? C_DIM : C_TEXT);
+
+  int totalDigits = 3;
+  for (const char* p = big; *p; p++) if (isdigit(*p)) totalDigits++;
+  uint32_t place = 1;
+  for (int i = 1; i < totalDigits; i++) place *= 10;
+
+  nDigits = 0;
+  sprFreq.setTextDatum(L_BASELINE);
+  sprFreq.setTextColor(col);
+  const GFXfont* fonts[2] = {&FreeSansBold18pt7b, &FreeSansBold12pt7b};
+  const char* parts[2] = {big, small};
+  for (int part = 0; part < 2; part++) {
+    sprFreq.setFreeFont(fonts[part]);
+    for (const char* p = parts[part]; *p; p++) {
+      char c[2] = {*p, 0};
+      int w = sprFreq.textWidth(c);
+      sprFreq.drawString(c, x, base);
+      if (isdigit(*p)) {
+        if (nDigits < 10) digits[nDigits++] = {(int16_t)x, (int16_t)(x + w), place};
+        if (place == tuneStep) sprFreq.fillRect(x + 1, base + 3, w - 2, 3, C_ACCENT);
+        place /= 10;
+      }
+      x += w;
+    }
+  }
+  sprFreq.setTextFont(1);
+  sprFreq.pushSprite(L.freq.x, L.freq.y);
+}
+
+void drawClock() {
+  time_t now = time(nullptr);
+  bool valid = now > 1700000000;
+  struct tm u, l;
+  char utc[12] = "--:--z", loc[20] = "local --:--";
+  if (valid) {
+    gmtime_r(&now, &u);
+    localtime_r(&now, &l);
+    snprintf(utc, sizeof utc, "%02d:%02dz", u.tm_hour, u.tm_min);
+    snprintf(loc, sizeof loc, "local %02d:%02d", l.tm_hour, l.tm_min);
+  }
+  if (L.clock.w) {                               // portrait: clock block in the header
+    const Rect& r = L.clock;
+    tft.fillRect(r.x, r.y, r.w, r.h, C_BG);
+    tft.setTextDatum(TR_DATUM);
+    tft.setTextColor(C_TEXT, C_BG);
+    tft.drawString(utc, r.x + r.w - 2, r.y + 1, 4);
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString(loc, r.x + r.w - 2, r.y + 26, 1);
+  } else {                                       // landscape: right end of the status line
+    int y = L.subY + L.subH / 2;
+    tft.setTextDatum(MR_DATUM);
+    tft.setTextColor(C_TEXT, C_BG);
+    int w = tft.drawString(utc, L.W - 4, y, 2);
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString(loc + 6, L.W - 4 - w - 6, y, 2);   // "hh:mm" only
+  }
+}
+
+int drawBadge(int x, int y, const char* txt, uint16_t col, int limit) {
+  int w = tft.textWidth(txt, 1) + 8;
+  if (x + w > limit) return x;
+  tft.drawRoundRect(x, y - 6, w, 13, 3, col);
+  tft.setTextColor(col, C_BG);
+  tft.setTextDatum(ML_DATUM);
+  tft.drawString(txt, x + 4, y, 1);
+  return x + w + 3;
+}
+
+void drawSub() {
+  tft.fillRect(0, L.subY, L.W, L.subH, C_BG);
+  tft.drawFastHLine(0, L.subY + L.subH - 1, L.W, C_GRID);
+  int y = L.subY + L.subH / 2 - 1;
+  int limit = L.clock.w ? L.W - 4 : L.W - 92;
+
+  // link state
+  uint16_t dot;
+  const char* lbl;
+  if (DEMO_MODE) { dot = C_AMBER; lbl = "DEMO"; }
+  else if (rig.online) { dot = C_GREEN; lbl = wfMode() ? "IQ" : "LINK"; }
+  else { dot = C_RED; lbl = WiFi.status() == WL_CONNECTED ? "NO RIG" : "NO WIFI"; }
+  int x = 4;
+  tft.fillCircle(x + 3, y, 3, dot);
+  tft.setTextDatum(ML_DATUM);
+  tft.setTextColor(C_DIM, C_BG);
+  x += 10 + tft.drawString(lbl, x + 10, y, 1) + 6;
+
+  // status badges
+  char b[20];
+  snprintf(b, sizeof b, "STEP %s", stepShort(tuneStep).c_str());
+  x = drawBadge(x, y, b, C_ACCENT, limit);
+  if (CTL[C_SPLIT].on) x = drawBadge(x, y, "SPLIT", C_AMBER, limit);
+  if (CTL[C_RIT].on) { snprintf(b, sizeof b, "RIT%+d", CTL[C_RIT].offset); x = drawBadge(x, y, b, C_AMBER, limit); }
+  if (CTL[C_XIT].on) { snprintf(b, sizeof b, "XIT%+d", CTL[C_XIT].offset); x = drawBadge(x, y, b, C_AMBER, limit); }
+  if (CTL[C_NR].on)    x = drawBadge(x, y, "NR", C_GREEN, limit);
+  if (CTL[C_NB].on)    x = drawBadge(x, y, "NB", C_GREEN, limit);
+  if (CTL[C_NOTCH].on) x = drawBadge(x, y, "ANF", C_GREEN, limit);
+  if (CTL[C_AGC].known) { snprintf(b, sizeof b, "AGC %s", agcName((int)CTL[C_AGC].value)); x = drawBadge(x, y, b, C_DIM, limit); }
+  if (locked) x = drawBadge(x, y, "LOCK", C_AMBER, limit);
+
+  drawClock();
+}
+
+void drawMeter() {
+  sprMeter.fillSprite(C_BG);
+  const int barY = 10, barH = L.mtrH - 14, BW = L.barW;
+
+  sprMeter.setTextDatum(TC_DATUM);
+  const int marks[] = {-48, -36, -24, -12, 0, 20, 40};
+  const char* labels[] = {"1", "3", "5", "7", "9", "+20", "+40"};
+  for (int i = 0; i < 7; i++) {
+    int x = dbToX(marks[i], BAR_X, BW);
+    int lx = (i == 6) ? x - 8 : x;
+    sprMeter.setTextColor(marks[i] > 0 ? C_RED : C_DIM);
+    sprMeter.drawString(labels[i], lx, 1, 1);
+    sprMeter.drawFastVLine(x, barY - 2, 2, C_EDGE);
+  }
+  sprMeter.fillRect(BAR_X, barY, BW, barH, C_PANEL);
+
+  int fillTo;
+  if (rig.ptt) {
+    float w = rig.watts < 0 ? 0 : rig.watts;
+    fillTo = BAR_X + (int)(constrain(w / TX_MAX_WATTS, 0.0f, 1.0f) * (BW - 1));
+  } else {
+    fillTo = rig.strengthOk ? dbToX(rig.strength, BAR_X, BW) : BAR_X;
+  }
+  int s9x = dbToX(0, BAR_X, BW);
+  for (int x = BAR_X + 1; x < fillTo; x += 4) {
+    uint16_t c = rig.ptt ? C_RED : (x < s9x ? C_ACCENT : C_RED);
+    sprMeter.fillRect(x, barY + 2, 3, barH - 4, c);
+  }
+
+  if (!rig.ptt && rig.strengthOk) {
+    if (rig.strength >= peakDb || millis() - peakAt > 1500) { peakDb = rig.strength; peakAt = millis(); }
+    sprMeter.fillRect(dbToX(peakDb, BAR_X, BW), barY + 1, 2, barH - 2, C_TEXT);
+  }
+
+  sprMeter.setTextDatum(TL_DATUM);
+  char line2[20];
+  int rx = L.readX;
+  if (rig.ptt) {
+    char line1[16];
+    if (rig.watts >= 0) snprintf(line1, sizeof line1, "TX %.0fW", rig.watts);
+    else snprintf(line1, sizeof line1, "TX");
+    sprMeter.setTextColor(C_RED);
+    sprMeter.drawString(line1, rx, 0, 2);
+    if (rig.swr > 0) snprintf(line2, sizeof line2, "SWR %.1f", rig.swr);
+    else snprintf(line2, sizeof line2, "SWR --");
+    sprMeter.setTextColor(rig.swr > 2.0f ? C_AMBER : C_DIM);
+    sprMeter.drawString(line2, rx, L.mtrH - 9, 1);
+  } else if (rig.strengthOk) {
+    sprMeter.setTextColor(C_TEXT);
+    sprMeter.drawString(sUnits(rig.strength), rx, 0, 2);
+    snprintf(line2, sizeof line2, "%d dBm", rig.strength - 73);
+    sprMeter.setTextColor(C_DIM);
+    sprMeter.drawString(line2, rx, L.mtrH - 9, 1);
+  } else {
+    sprMeter.setTextColor(C_DIM);
+    sprMeter.drawString("S --", rx, 0, 2);
+    if (strengthUnsupported) sprMeter.drawString("no meter", rx, L.mtrH - 9, 1);
+  }
+  sprMeter.pushSprite(0, L.mtrY);
+}
+
+void drawHistoryScope() {
+  const int W = L.W, H = L.scoH;
+  sprScope.fillSprite(C_BG);
+  sprScope.drawRect(0, 0, W, H, C_EDGE);
+
+  const int mapX = 44, mapW = W - 88, mapY = 7, mapH = 6;
+  int b = bandIndex(rig.freq);
+  sprScope.setTextDatum(ML_DATUM);
+  if (b >= 0) {
+    const Band& B = BANDS[b];
+    char lo[10], hi[10];
+    snprintf(lo, sizeof lo, "%.3f", B.lo / 1e6);
+    snprintf(hi, sizeof hi, "%.3f", B.hi / 1e6);
+    sprScope.setTextColor(C_DIM);
+    sprScope.drawString(lo, 4, mapY + mapH / 2, 1);
+    sprScope.setTextDatum(MR_DATUM);
+    sprScope.drawString(hi, W - 4, mapY + mapH / 2, 1);
+    sprScope.fillRoundRect(mapX, mapY, mapW, mapH, 3, C_PANEL);
+    sprScope.drawRoundRect(mapX, mapY, mapW, mapH, 3, C_EDGE);
+    int dx = mapX + (long)(rig.freq - B.lo) * (mapW - 1) / (B.hi - B.lo);
+    uint16_t mc = rig.ptt ? C_RED : C_ACCENT;
+    sprScope.drawFastVLine(dx, mapY - 3, mapH + 6, mc);
+    sprScope.fillTriangle(dx - 4, 1, dx + 4, 1, dx, 5, mc);
+  } else {
+    sprScope.setTextColor(C_AMBER);
+    sprScope.drawString("OUTSIDE HAM BANDS", 4, mapY + mapH / 2, 1);
+  }
+
+  const int gTop = 18, gH = H - gTop - 2;
+  auto dbToY = [&](int db) { return gTop + gH - 1 - (long)(constrain(db, DB_MIN, DB_MAX) - DB_MIN) * (gH - 1) / (DB_MAX - DB_MIN); };
+  const int grid[] = {-36, -18, 0, 20};
+  for (int g : grid) {
+    int y = dbToY(g);
+    for (int x = 1; x < W - 1; x += 4) sprScope.drawPixel(x, y, C_GRID);
+  }
+  for (int i = 0; i < W; i++) {
+    int idx = (histHead - W + i + 2 * HIST) % HIST;
+    int db = hist[idx];
+    if (db <= DB_MIN) continue;
+    int y = dbToY(db);
+    uint16_t c = histTx[idx] ? C_TXBG : heat(0.25f + 0.75f * (float)(db - DB_MIN) / (DB_MAX - DB_MIN));
+    sprScope.drawFastVLine(i, y, gTop + gH - y, c);
+    sprScope.drawPixel(i, y, histTx[idx] ? C_RED : C_TEXT);
+  }
+  sprScope.setTextDatum(TL_DATUM);
+  sprScope.setTextColor(C_DIM);
+  sprScope.drawString("S9", 4, dbToY(0) - 9, 1);
+  sprScope.drawString("+20", 4, dbToY(20) - 9, 1);
+  sprScope.setTextDatum(TR_DATUM);
+  char ttl[24];
+  snprintf(ttl, sizeof ttl, "SIGNAL %d s", W / 5);
+  sprScope.drawString(ttl, W - 6, gTop + 2, 1);
+
+  if (!rig.online && !DEMO_MODE) {
+    int bw = min(200, W - 20);
+    int bx = (W - bw) / 2, by = H / 2 - 17;
+    sprScope.fillRoundRect(bx, by, bw, 34, 6, C_PANEL);
+    sprScope.drawRoundRect(bx, by, bw, 34, 6, C_RED);
+    sprScope.setTextDatum(MC_DATUM);
+    sprScope.setTextColor(C_TEXT);
+    const char* msg = !wifiConfigured() ? "Tap SETUP for Wi-Fi"
+                    : (WiFi.status() == WL_CONNECTED ? "Waiting for jeSDR" : "Connecting to Wi-Fi");
+    sprScope.drawString(msg, W / 2, by + 10, 2);
+    sprScope.setTextColor(C_DIM);
+    sprScope.drawString(S.host + ":" + RIG_PORT, W / 2, by + 26, 1);
+  } else if (S.wf && !DEMO_MODE) {
+    sprScope.setTextDatum(BR_DATUM);
+    sprScope.setTextColor(C_DIM);
+    sprScope.drawString("waterfall: waiting for TCI IQ", W - 6, H - 4 - cwStripH(), 1);
+  }
+  drawCwStrip();
+  sprScope.pushSprite(0, L.scoY);
+}
+
+void drawScope() {
+  if (wfMode()) {
+    // the waterfall draws itself line by line; here we only reset the area
+    sprScope.fillSprite(C_BG);
+    drawSpectrumPart();
+    drawCwStrip();
+    sprScope.pushSprite(0, L.scoY);
+  } else {
+    drawHistoryScope();
+  }
+}
+
+void drawTileBox(int i, int y, int h, const char* caption, uint16_t edge, uint16_t fill) {
+  int x = 2 + i * (L.tileW + 2);
+  tft.fillRoundRect(x, y, L.tileW, h, 5, fill);
+  tft.drawRoundRect(x, y, L.tileW, h, 5, edge);
+  tft.setTextDatum(TC_DATUM);
+  tft.setTextColor(C_DIM, fill);
+  tft.drawString(caption, x + L.tileW / 2, y + 3, 1);
+}
+
+int tileCx(int i) { return 2 + i * (L.tileW + 2) + L.tileW / 2; }
+
+void drawNav() {
+  int y = L.tileY, h = L.tileH, cy = y + h / 2 + 4, cx;
+  uint16_t arrow = locked ? C_DIM : C_TEXT;
+  drawTileBox(0, y, h, "TUNE", C_EDGE, C_PANEL);
+  cx = tileCx(0);
+  tft.fillTriangle(cx - 7, cy, cx + 7, cy - 7, cx + 7, cy + 7, arrow);
+
+  drawTileBox(1, y, h, "FREQ", C_EDGE, C_PANEL);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(locked ? C_DIM : C_ACCENT, C_PANEL);
+  tft.drawString("123", tileCx(1), cy, 2);
+
+  drawTileBox(2, y, h, "TUNE", C_EDGE, C_PANEL);
+  cx = tileCx(2);
+  tft.fillTriangle(cx + 7, cy, cx - 7, cy - 7, cx - 7, cy + 7, arrow);
+
+  drawTileBox(3, y, h, "LOCK", locked ? C_AMBER : C_EDGE, C_PANEL);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(locked ? C_AMBER : C_DIM, C_PANEL);
+  tft.drawString(locked ? "ON" : "OFF", tileCx(3), cy, 2);
+
+  drawTileBox(4, y, h, "SETUP", C_EDGE, C_PANEL);
+  cx = tileCx(4);
+  for (int k = -1; k <= 1; k++) tft.fillRoundRect(cx - 9, cy + k * 5 - 1, 18, 3, 1, C_TEXT);
+}
+
+void drawCtlRow() {
+  const Page& pg = curPages()[pageIdx];
+  int y = L.ctlY, h = L.ctlH, cy = y + h / 2 + 4;
+  for (int i = 0; i < 4; i++) {
+    int id = pg.ids[i];
+    int x = 2 + i * (L.tileW + 2);
+    if (id < 0) {
+      tft.fillRoundRect(x, y, L.tileW, h, 5, C_BG);
+      tft.drawRoundRect(x, y, L.tileW, h, 5, C_GRID);
+      continue;
+    }
+    bool sup = ctlSupported(id), act = ctlActive(id), sel = panelCtl == id;
+    CtlKind k = CTL[id].kind;
+    uint16_t onCol = (k == K_FUNC || k == K_TCIFUNC || k == K_LOCAL || k == K_ACTION) ? C_GREEN : C_AMBER;
+    uint16_t fill = sel ? C_PASS : C_PANEL;
+    uint16_t edge = sel ? C_ACCENT : (act ? onCol : C_EDGE);
+    drawTileBox(i, y, h, CTL[id].label, edge, fill);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(!sup ? C_EDGE : (act ? onCol : C_TEXT), fill);
+    tft.drawString(ctlValue(id, false), tileCx(i), cy, 2);
+  }
+  // page selector
+  drawTileBox(4, y, h, "PAGE", C_ACCENT, C_PANEL);
+  int cx = tileCx(4);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_ACCENT, C_PANEL);
+  tft.drawString(pg.name, cx, cy - 2, 2);
+  for (int k = 0; k < NPAGES; k++) {
+    int dx = cx - (NPAGES - 1) * 4 + k * 8;
+    if (k == pageIdx) tft.fillCircle(dx, y + h - 5, 2, C_ACCENT);
+    else tft.drawCircle(dx, y + h - 5, 2, C_EDGE);
+  }
+}
+
+// ----- adjust panel (opens over the scope area) -----
+const int P_TITLE = 24;
+int panelBtnH() { return L.portrait ? 44 : 32; }
+int panelBtnCount(int id) { return CTL[id].kind == K_OFFSET ? 4 : 2; }
+
+Rect panelBar() {
+  int avail = L.scoH - P_TITLE - panelBtnH() - 8;
+  int bh = min(avail, 24);
+  int y = L.scoY + P_TITLE + (avail - bh) / 2 + 1;
+  Rect r = {8, (int16_t)y, (int16_t)(L.W - 16), (int16_t)bh};
+  return r;
+}
+
+Rect panelBtn(int id, int i) {
+  int n = panelBtnCount(id);
+  int w = (L.W - 4) / n;
+  Rect r = {(int16_t)(2 + i * w), (int16_t)(L.scoY + L.scoH - panelBtnH() - 3), (int16_t)(w - 2), (int16_t)panelBtnH()};
+  return r;
+}
+
+Rect panelClose() {
+  Rect r = {(int16_t)(L.W - 36), (int16_t)(L.scoY + 2), 34, 22};
+  return r;
+}
+
+void drawPanel() {
+  if (panelCtl < 0 || screen != SCR_MAIN) return;
+  const Ctl& c = CTL[panelCtl];
+  tft.fillRect(0, L.scoY, L.W, L.scoH, C_PANEL);
+  tft.drawRect(0, L.scoY, L.W, L.scoH, C_ACCENT);
+
+  tft.setTextDatum(ML_DATUM);
+  tft.setTextColor(C_DIM, C_PANEL);
+  int lw = tft.drawString(c.label, 8, L.scoY + 13, 2);
+  tft.setTextColor(C_TEXT, C_PANEL);
+  tft.drawString(ctlValue(panelCtl, true), 8 + lw + 10, L.scoY + 13, 2);
+
+  Rect x = panelClose();
+  tft.drawRoundRect(x.x, x.y, x.w, x.h, 4, C_EDGE);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_DIM, C_PANEL);
+  tft.drawString("X", x.x + x.w / 2, x.y + x.h / 2, 2);
+
+  Rect b = panelBar();
+  tft.fillRoundRect(b.x, b.y, b.w, b.h, 4, C_BG);
+  tft.drawRoundRect(b.x, b.y, b.w, b.h, 4, C_EDGE);
+  if (c.kind == K_OFFSET) {
+    float t = constrain((c.offset - c.minV) / (c.maxV - c.minV), 0.0f, 1.0f);
+    int cx = b.x + b.w / 2, vx = b.x + 2 + (int)(t * (b.w - 4));
+    int a = min(cx, vx), w = abs(vx - cx);
+    if (w) tft.fillRect(a, b.y + 3, w, b.h - 6, c.on ? C_AMBER : C_EDGE);
+    tft.drawFastVLine(cx, b.y + 2, b.h - 4, C_DIM);
+  } else {
+    float mn, mx, step;
+    levelRange(c, mn, mx, step);
+    float t = constrain((c.value - mn) / (mx - mn), 0.0f, 1.0f);
+    int w = (int)(t * (b.w - 4));
+    if (w > 0) tft.fillRoundRect(b.x + 2, b.y + 2, w, b.h - 4, 3, C_ACCENT);
+  }
+
+  const char* labels[4] = {"-", "+", c.on ? "ON" : "OFF", "CLR"};
+  for (int i = 0; i < panelBtnCount(panelCtl); i++) {
+    Rect r = panelBtn(panelCtl, i);
+    bool hot = (i == 2 && c.on);
+    uint16_t fill = hot ? C_AMBER : C_KEY;
+    tft.fillRoundRect(r.x, r.y, r.w, r.h, 5, fill);
+    tft.drawRoundRect(r.x, r.y, r.w, r.h, 5, C_EDGE);
+    tft.setTextColor(hot ? C_BG : C_TEXT, fill);
+    tft.drawString(labels[i], r.x + r.w / 2, r.y + r.h / 2, i < 2 ? 4 : 2);
+  }
+}
+
+void redrawMain() {
+  if (dHeader) { drawHeader(); dHeader = false; }
+  if (dSub)    { drawSub();    dSub = false; }
+  if (dMeter)  { drawMeter();  dMeter = false; }
+  if (panelCtl >= 0) {
+    if (dPanel) { drawPanel(); dPanel = false; }
+    dScope = scopeRepaint = false;
+  } else if (dScope || scopeRepaint) {
+    bool wm = wfMode();
+    if (!wm) drawHistoryScope();
+    else if (lastWfMode != wm || scopeReset) drawScope();
+    else if (scopeRepaint) sprScope.pushSprite(0, L.scoY);
+    dScope = scopeRepaint = scopeReset = false;
+  }
+  if (dCtl)    { drawCtlRow(); dCtl = false; }
+  if (dTiles)  { drawNav();    dTiles = false; }
+}
+
+void showMain() {
+  screen = SCR_MAIN;
+  tft.fillScreen(C_BG);
+  dHeader = dSub = dMeter = dScope = dTiles = dCtl = true;
+  dPanel = panelCtl >= 0;
+  lastWfMode = !wfMode();          // force a scope reset
+  redrawMain();
+  lastWfMode = wfMode();
+}
+
+// ============================================================================
+// Network control
+// ============================================================================
+bool ntpStarted = false;
+
+void startNetwork() {
+  if (DEMO_MODE) return;
+  rc.stop();
+  rig.online = false;
+  strncpy(tciHost, S.host.c_str(), sizeof tciHost - 1);
+  tciHost[sizeof tciHost - 1] = 0;
+  tciEnabled = true;              // TCI carries RIT / XIT / notch even without the waterfall
+  updateIqWanted();
+  tciRestart = true;
+  strncpy(conHost, S.host.c_str(), sizeof conHost - 1);
+  conHost[sizeof conHost - 1] = 0;
+  conRestart = true;
+  WiFi.disconnect();
+  delay(50);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  if (wifiConfigured()) WiFi.begin(S.ssid.c_str(), S.pass.c_str());
+  ntpStarted = false;
+  if (webStarted) { web.stop(); webStarted = false; }
+  udp.stop();
+  udpStarted = false;
+  rigLastTry = 0;
+  updateLed();
+}
+
+void applyRotation() {
+  tft.setRotation(S.rot);
+  computeLayout(S.rot);
+  allocSprites();
+  wfStatsInit = false;
+  for (int i = 0; i < 320; i++) spec[i] = NAN;
+}
+
+// ============================================================================
+// Setup screens: title bar, settings list, Wi-Fi list, keyboard
+// ============================================================================
+const int TITLE_H = 34;
+
+bool inRect(int x, int y, const Rect& r) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
+
+void drawTitleBar(const char* title, const char* left, const char* right) {
+  tft.fillRect(0, 0, L.W, TITLE_H, C_PANEL);
+  tft.drawFastHLine(0, TITLE_H - 1, L.W, C_EDGE);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_TEXT, C_PANEL);
+  tft.drawString(title, L.W / 2, TITLE_H / 2, 2);
+  if (left) {
+    tft.drawRoundRect(3, 4, 64, TITLE_H - 8, 5, C_ACCENT);
+    tft.setTextColor(C_ACCENT, C_PANEL);
+    tft.drawString(left, 35, TITLE_H / 2, 2);
+  }
+  if (right) {
+    tft.drawRoundRect(L.W - 67, 4, 64, TITLE_H - 8, 5, C_ACCENT);
+    tft.setTextColor(C_ACCENT, C_PANEL);
+    tft.drawString(right, L.W - 35, TITLE_H / 2, 2);
+  }
+}
+
+// ----- settings list (two pages) -----
+enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_WF, R_SPAN, R_IQINV, R_RESET, R_COUNT };
+const int SETUP_PER_PAGE = 6;
+int setupPage = 0;
+bool netDirty = false;
+uint32_t resetArmedAt = 0;
+
+int setupRowH()  { return (L.H - TITLE_H) / SETUP_PER_PAGE; }
+int setupFirst() { return setupPage * SETUP_PER_PAGE; }
+int setupLast()  { return min((int)R_COUNT, setupFirst() + SETUP_PER_PAGE); }
+
+const char* setupLabel(int r) {
+  static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "Rotation", "Calibrate touch",
+                                        "Invert colors", "Waterfall", "Span", "Flip IQ", "Reset settings"};
+  return LABELS[r];
+}
+
+String setupValue(int r) {
+  switch (r) {
+    case R_SSID:  return wifiConfigured() ? S.ssid : String("(not set)");
+    case R_PASS:  return S.pass.length() ? String("********") : String("(none)");
+    case R_HOST:  return S.host;
+    case R_ROT:   return rotName(S.rot);
+    case R_CAL:   return S.calValid ? "custom" : "default";
+    case R_INV:   return S.invert ? "On" : "Off";
+    case R_WF:    return S.wf ? "On" : "Off";
+    case R_SPAN:  return String(SPANS[S.spanIdx] / 1000) + " kHz";
+    case R_IQINV: return S.inv ? "On" : "Off";
+    case R_RESET: return (resetArmedAt && millis() - resetArmedAt < 4000) ? "Tap again" : "";
+  }
+  return "";
+}
+
+void drawSetupStatus() {
+  String st;
+  uint16_t col = C_DIM;
+  if (DEMO_MODE) st = "demo mode";
+  else if (WiFi.status() == WL_CONNECTED) { st = WiFi.localIP().toString(); col = C_GREEN; }
+  else st = wifiConfigured() ? "connecting" : "no Wi-Fi";
+  int x0 = 70, w = L.W - 140;
+  tft.fillRect(x0, 2, w, TITLE_H - 4, C_PANEL);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_TEXT, C_PANEL);
+  char t[16];
+  snprintf(t, sizeof t, "SETUP %d/2", setupPage + 1);
+  tft.drawString(t, L.W / 2, 11, 2);
+  tft.setTextColor(col, C_PANEL);
+  tft.drawString(fitText(st, w, 1), L.W / 2, 26, 1);
+}
+
+void drawSetupRow(int r) {
+  if (r < setupFirst() || r >= setupLast()) return;
+  int rh = setupRowH();
+  int y = TITLE_H + (r - setupFirst()) * rh;
+  tft.fillRect(0, y, L.W, rh, C_BG);
+  tft.drawFastHLine(0, y + rh - 1, L.W, C_GRID);
+  tft.setTextDatum(ML_DATUM);
+  tft.setTextColor(r == R_RESET ? C_RED : C_DIM, C_BG);
+  int lw = tft.drawString(setupLabel(r), 8, y + rh / 2, 2);
+  tft.setTextDatum(MR_DATUM);
+  tft.setTextColor(r == R_RESET ? C_RED : C_TEXT, C_BG);
+  tft.drawString(fitText(setupValue(r), L.W - lw - 34, 2), L.W - 20, y + rh / 2, 2);
+  tft.setTextColor(C_EDGE, C_BG);
+  tft.drawString(">", L.W - 6, y + rh / 2, 2);
+}
+
+void showSetup() {
+  screen = SCR_SETUP;
+  tft.fillScreen(C_BG);
+  drawTitleBar("", "Done", setupPage ? "Back" : "More");
+  drawSetupStatus();
+  for (int r = setupFirst(); r < setupLast(); r++) drawSetupRow(r);
+  if (L.H - TITLE_H > SETUP_PER_PAGE * setupRowH()) {}   // leftover pixels stay background
+}
+
+// ----- Wi-Fi list -----
+const int MAX_NETS = 12;
+String netSsid[MAX_NETS];
+int netRssi[MAX_NETS];
+bool netOpen[MAX_NETS];
+int netCount = 0;
+String pendingSsid;
+
+int wifiRowH() { return 32; }
+int wifiRows() { return (L.H - TITLE_H) / wifiRowH(); }
+
+void drawWifiList() {
+  tft.fillRect(0, TITLE_H, L.W, L.H - TITLE_H, C_BG);
+  int rh = wifiRowH();
+  int shown = min(netCount, wifiRows() - 1);
+  for (int i = 0; i <= shown; i++) {
+    int y = TITLE_H + i * rh;
+    tft.drawFastHLine(0, y + rh - 1, L.W, C_GRID);
+    tft.setTextDatum(ML_DATUM);
+    if (i == shown) {
+      tft.setTextColor(C_ACCENT, C_BG);
+      tft.drawString("Other network...", 8, y + rh / 2, 2);
+      break;
+    }
+    bool current = netSsid[i] == S.ssid && WiFi.status() == WL_CONNECTED;
+    tft.setTextColor(current ? C_GREEN : C_TEXT, C_BG);
+    tft.drawString(fitText(netSsid[i], L.W - 70, 2), 8, y + rh / 2, 2);
+    // signal bars
+    int bars = netRssi[i] > -55 ? 4 : netRssi[i] > -65 ? 3 : netRssi[i] > -75 ? 2 : 1;
+    int bx = L.W - 30;
+    for (int k = 0; k < 4; k++) {
+      int bh = 4 + k * 3;
+      tft.fillRect(bx + k * 6, y + rh / 2 + 7 - bh, 4, bh, k < bars ? C_ACCENT : C_EDGE);
+    }
+    if (!netOpen[i]) {                               // small padlock
+      int lx = L.W - 46, ly = y + rh / 2 - 2;
+      tft.drawRoundRect(lx + 1, ly - 6, 6, 8, 3, C_DIM);
+      tft.fillRect(lx, ly, 8, 7, C_DIM);
+    }
+  }
+  if (netCount == 0) {
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString("No networks found - tap Scan", L.W / 2, L.H - 30, 2);
+  }
+}
+
+void scanWifi() {
+  tft.fillRect(0, TITLE_H, L.W, L.H - TITLE_H, C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString("Scanning...", L.W / 2, L.H / 2, 2);
+
+  WiFi.mode(WIFI_STA);
+  int n = WiFi.scanNetworks();
+  if (n < 0) { WiFi.disconnect(); delay(100); n = WiFi.scanNetworks(); }
+  netCount = 0;
+  for (int i = 0; i < n && netCount < MAX_NETS; i++) {
+    String s = WiFi.SSID(i);
+    if (!s.length()) continue;
+    int dup = -1;
+    for (int k = 0; k < netCount; k++) if (netSsid[k] == s) dup = k;
+    if (dup >= 0) { if (WiFi.RSSI(i) > netRssi[dup]) netRssi[dup] = WiFi.RSSI(i); continue; }
+    netSsid[netCount] = s;
+    netRssi[netCount] = WiFi.RSSI(i);
+    netOpen[netCount] = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    netCount++;
+  }
+  WiFi.scanDelete();
+  for (int a = 0; a < netCount; a++)                // strongest first
+    for (int b = a + 1; b < netCount; b++)
+      if (netRssi[b] > netRssi[a]) {
+        String ts2 = netSsid[a]; netSsid[a] = netSsid[b]; netSsid[b] = ts2;
+        int tr = netRssi[a]; netRssi[a] = netRssi[b]; netRssi[b] = tr;
+        bool to = netOpen[a]; netOpen[a] = netOpen[b]; netOpen[b] = to;
+      }
+  if (WiFi.status() != WL_CONNECTED && wifiConfigured()) WiFi.begin(S.ssid.c_str(), S.pass.c_str());
+  drawWifiList();
+}
+
+void showWifi() {
+  screen = SCR_WIFI;
+  tft.fillScreen(C_BG);
+  drawTitleBar("Wi-Fi", "Back", "Scan");
+  scanWifi();
+}
+
+// ----- on-screen keyboard -----
+const char* KB_ROWS[3][4] = {
+  {"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._@"},
+  {"1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM._@"},
+  {"!@#$%^&*()", "`~-_=+[]{}", "\\|;:'\",./?", "<>-_+#%&*@"},
+};
+const float KB_SPECIAL_U[6] = {1.5f, 1.5f, 3.0f, 1.5f, 1.0f, 1.5f};
+const char* KB_SPECIAL[6] = {"Aa", "#+=", "space", "DEL", "ESC", "OK"};
+const int KB_TOP = 42;
+
+String kbText, kbTitle;
+KeyTarget kbTarget = KT_PASS;
+uint8_t kbLayer = 0;
+
+int kbRowH() { return (L.H - KB_TOP) / 5; }
+int kbKeyW() { return L.W / 10; }
+
+void drawKbField() {
+  tft.fillRect(0, 14, L.W, KB_TOP - 14, C_BG);
+  tft.fillRoundRect(2, 15, L.W - 4, 25, 4, C_PANEL);
+  tft.drawRoundRect(2, 15, L.W - 4, 25, 4, C_ACCENT);
+  String shown = kbText;
+  while (shown.length() && tft.textWidth(shown, 2) > L.W - 20) shown.remove(0, 1);
+  tft.setTextDatum(ML_DATUM);
+  tft.setTextColor(C_TEXT, C_PANEL);
+  int w = tft.drawString(shown, 8, 28, 2);
+  tft.fillRect(9 + w, 20, 2, 16, C_ACCENT);         // cursor
+}
+
+void drawKbKey(int x, int y, int w, int h, const char* label, bool special) {
+  tft.fillRoundRect(x + 1, y + 1, w - 2, h - 2, 4, special ? C_PANEL : C_KEY);
+  tft.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 4, C_EDGE);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(special ? C_ACCENT : C_TEXT, special ? C_PANEL : C_KEY);
+  tft.drawString(label, x + w / 2, y + h / 2, (!special && h >= 40) ? 4 : 2);
+}
+
+void drawKeyboard() {
+  tft.fillScreen(C_BG);
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString(fitText(kbTitle, L.W - 8, 1), 4, 3, 1);
+  drawKbField();
+  int rh = kbRowH(), kw = kbKeyW();
+  for (int r = 0; r < 4; r++)
+    for (int c = 0; c < 10; c++) {
+      char lab[2] = {KB_ROWS[kbLayer][r][c], 0};
+      drawKbKey(c * kw, KB_TOP + r * rh, kw, rh, lab, false);
+    }
+  int x = 0, y = KB_TOP + 4 * rh;
+  for (int k = 0; k < 6; k++) {
+    int w = (int)(KB_SPECIAL_U[k] * kw);
+    if (k == 5) w = L.W - x;
+    const char* lab = KB_SPECIAL[k];
+    if (k == 0) lab = kbLayer == 1 ? "abc" : "ABC";
+    if (k == 1) lab = kbLayer == 2 ? "abc" : "#+=";
+    drawKbKey(x, y, w, rh, lab, true);
+    x += w;
+  }
+}
+
+void showKeyboard(KeyTarget target, const String& title, const String& initial) {
+  screen = SCR_KEYS;
+  kbTarget = target;
+  kbTitle = title;
+  kbText = initial;
+  kbLayer = 0;
+  drawKeyboard();
+}
+
+void keyboardDone(bool ok) {
+  if (!ok) {
+    if (kbTarget == KT_DXCALL || kbTarget == KT_RST || kbTarget == KT_MTEXT || kbTarget == KT_FTMACRO) showMacros();
+    else showSetup();
+    return;
+  }
+  kbText.trim();
+  switch (kbTarget) {
+    case KT_SSID:
+      pendingSsid = kbText;
+      showKeyboard(KT_PASS, "Password for " + pendingSsid + " (empty = open network)", "");
+      return;
+    case KT_PASS:
+      if (pendingSsid.length()) { S.ssid = pendingSsid; pendingSsid = ""; }
+      S.pass = kbText;
+      saveSettings();
+      startNetwork();
+      netDirty = false;
+      break;
+    case KT_HOST:
+      if (kbText.length()) S.host = kbText;
+      saveSettings();
+      startNetwork();
+      netDirty = false;
+      break;
+    case KT_DXCALL:
+      kbText.toUpperCase();
+      dxCall = kbText;
+      showMacros();
+      return;
+    case KT_RST:
+      dxRst = kbText;
+      showMacros();
+      return;
+    case KT_FTMACRO:
+      S.ftm[ftEditIdx] = kbText;
+      saveSettings();
+      showMacros();
+      return;
+    case KT_MTEXT:
+      if (kbText.length()) macroSendText(kbText.c_str());
+      showMacros();
+      return;
+  }
+  showSetup();
+}
+
+// ----- band and mode picker sheets -----
+Rect gridCell(int i, int cols, int rows) {
+  int gw = L.W - 4, gh = L.H - TITLE_H - 4;
+  int cw = gw / cols, ch = gh / rows;
+  Rect r = {(int16_t)(2 + (i % cols) * cw + 2), (int16_t)(TITLE_H + 2 + (i / cols) * ch + 2), (int16_t)(cw - 4), (int16_t)(ch - 4)};
+  return r;
+}
+
+void drawGridCell(const Rect& r, const char* big, const char* small, bool active, bool enabled) {
+  uint16_t fill = active ? C_PASS : C_PANEL;
+  tft.fillRoundRect(r.x, r.y, r.w, r.h, 6, fill);
+  tft.drawRoundRect(r.x, r.y, r.w, r.h, 6, active ? C_ACCENT : (enabled ? C_EDGE : C_GRID));
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(!enabled ? C_EDGE : (active ? C_ACCENT : C_TEXT), fill);
+  bool sub2 = small && *small;
+  int font = tft.textWidth(big, 4) <= r.w - 8 ? 4 : 2;
+  tft.drawString(big, r.x + r.w / 2, r.y + r.h / 2 - (sub2 ? 6 : 0), font);
+  if (sub2) {
+    tft.setTextColor(C_DIM, fill);
+    tft.drawString(small, r.x + r.w / 2, r.y + r.h / 2 + 14, 1);
+  }
+}
+
+int sheetCols() { return screen == SCR_BAND ? 3 : (L.portrait ? 3 : 5); }
+int sheetRows() { return screen == SCR_BAND ? 3 : (L.portrait ? 5 : 3); }
+
+void showBandSheet() {
+  screen = SCR_BAND;
+  tft.fillScreen(C_BG);
+  drawTitleBar("BAND", "Close", nullptr);
+  int cur = bandIndex(rig.freq);
+  for (int i = 0; i < NBANDS; i++) {
+    char f[16];
+    snprintf(f, sizeof f, "%.3f", bandMem[i] / 1e6);
+    drawGridCell(gridCell(i, sheetCols(), sheetRows()), BANDS[i].name, f, i == cur, true);
+  }
+}
+
+bool modeAvailable(int i) { return DEMO_MODE || consoleOk || i < FIRST_JE_MODE; }
+
+void showModeSheet() {
+  screen = SCR_MODE;
+  tft.fillScreen(C_BG);
+  drawTitleBar(consoleOk || DEMO_MODE ? "MODE" : "MODE (console off)", "Close", nullptr);
+  for (int i = 0; i < NMODES; i++)
+    drawGridCell(gridCell(i, sheetCols(), sheetRows()), MODES[i], "", !strcmp(MODES[i], curMode()), modeAvailable(i));
+}
+
+void onSheetPress(int x, int y) {
+  if (y < TITLE_H) { if (x < 72) showMain(); return; }
+  int n = screen == SCR_BAND ? NBANDS : NMODES;
+  for (int i = 0; i < n; i++) {
+    if (!inRect(x, y, gridCell(i, sheetCols(), sheetRows()))) continue;
+    if (screen == SCR_BAND) setFreq(bandMem[i]);
+    else if (modeAvailable(i)) setMode(MODES[i]);
+    else return;
+    showMain();
+    return;
+  }
+}
+
+// ----- direct frequency entry -----
+const char* FE_KEYS[16] = {"7", "8", "9", "DEL",
+                           "4", "5", "6", "CLR",
+                           "1", "2", "3", "MHz",
+                           ".", "0", "ESC", "kHz"};
+String feText;
+bool feError = false;
+
+int feTop() { return L.portrait ? 64 : 48; }
+
+Rect feKey(int i) {
+  int kw = L.W / 4, kh = (L.H - feTop()) / 4;
+  Rect r = {(int16_t)((i % 4) * kw), (int16_t)(feTop() + (i / 4) * kh), (int16_t)kw, (int16_t)kh};
+  return r;
+}
+
+void drawFreqField() {
+  int top = feTop();
+  tft.fillRect(0, 0, L.W, top, C_BG);
+  tft.setTextDatum(TL_DATUM);
+  if (feError) { tft.setTextColor(C_RED, C_BG); tft.drawString("Out of range (0.1 - 60 MHz)", 4, 3, 1); }
+  else { tft.setTextColor(C_DIM, C_BG); tft.drawString("Type a frequency, then MHz or kHz", 4, 3, 1); }
+  tft.fillRoundRect(2, 13, L.W - 4, top - 16, 5, C_PANEL);
+  tft.drawRoundRect(2, 13, L.W - 4, top - 16, 5, C_ACCENT);
+  tft.setTextDatum(MR_DATUM);
+  int cy = 13 + (top - 16) / 2;
+  if (feText.length()) {
+    tft.setTextColor(C_TEXT, C_PANEL);
+    tft.drawString(feText, L.W - 12, cy, 4);
+  } else {
+    char b[24];
+    snprintf(b, sizeof b, "%.3f kHz", rig.freq / 1000.0);
+    tft.setTextColor(C_DIM, C_PANEL);
+    tft.drawString(b, L.W - 12, cy, 4);
+  }
+}
+
+void showFreqEntry() {
+  screen = SCR_FREQ;
+  feText = "";
+  feError = false;
+  tft.fillScreen(C_BG);
+  drawFreqField();
+  for (int i = 0; i < 16; i++) {
+    Rect r = feKey(i);
+    drawKbKey(r.x, r.y, r.w, r.h, FE_KEYS[i], (i % 4) == 3 || i == 14);
+  }
+}
+
+void onFreqPress(int x, int y) {
+  for (int i = 0; i < 16; i++) {
+    if (!inRect(x, y, feKey(i))) continue;
+    const char* k = FE_KEYS[i];
+    feError = false;
+    if (!strcmp(k, "DEL")) { if (feText.length()) feText.remove(feText.length() - 1); }
+    else if (!strcmp(k, "CLR")) feText = "";
+    else if (!strcmp(k, "ESC")) { showMain(); return; }
+    else if (!strcmp(k, "MHz") || !strcmp(k, "kHz")) {
+      double hz = atof(feText.c_str()) * (k[0] == 'M' ? 1e6 : 1e3);
+      if (feText.length() && hz >= 100000 && hz <= 60000000) {
+        setFreq((uint32_t)(hz + 0.5));
+        showMain();
+        return;
+      }
+      feError = true;
+    } else if (feText.length() < 10) {
+      if (!(k[0] == '.' && feText.indexOf(".") >= 0)) feText += k;
+    }
+    drawFreqField();
+    return;
+  }
+}
+
+// ----- touch calibration -----
+// Four targets near the corners; a least-squares affine fit maps raw XPT2046
+// readings to landscape coordinates, so swapped or mirrored axes are handled too.
+int calStep = 0;                  // 0..3 = collecting, 4 = touch test
+float calRx[4], calRy[4];
+const int CAL_INSET = 24;
+
+void calTarget(int i, int& x, int& y) {
+  x = (i == 0 || i == 3) ? CAL_INSET : L.W - 1 - CAL_INSET;
+  y = (i < 2) ? CAL_INSET : L.H - 1 - CAL_INSET;
+}
+
+void screenToLandscape(int x, int y, float& lx, float& ly) {
+  switch (S.rot) {
+    case 0:  lx = y;       ly = 239 - x; break;
+    case 2:  lx = 319 - y; ly = x;       break;
+    case 3:  lx = 319 - x; ly = 239 - y; break;
+    default: lx = x;       ly = y;       break;
+  }
+}
+
+bool solveAffine(const float* rx, const float* ry, const float* t, int n, float out[3]) {
+  double sxx = 0, sxy = 0, sx = 0, syy = 0, sy = 0, sxt = 0, syt = 0, st = 0;
+  for (int i = 0; i < n; i++) {
+    sxx += (double)rx[i] * rx[i]; sxy += (double)rx[i] * ry[i]; sx += rx[i];
+    syy += (double)ry[i] * ry[i]; sy += ry[i];
+    sxt += (double)rx[i] * t[i];  syt += (double)ry[i] * t[i];  st += t[i];
+  }
+  double det = sxx * (syy * n - sy * sy) - sxy * (sxy * n - sy * sx) + sx * (sxy * sy - syy * sx);
+  if (fabs(det) < 1e-6) return false;
+  double da = sxt * (syy * n - sy * sy) - sxy * (syt * n - sy * st) + sx * (syt * sy - syy * st);
+  double db = sxx * (syt * n - sy * st) - sxt * (sxy * n - sy * sx) + sx * (sxy * st - syt * sx);
+  double dc = sxx * (syy * st - syt * sy) - sxy * (sxy * st - syt * sx) + sxt * (sxy * sy - syy * sx);
+  out[0] = da / det; out[1] = db / det; out[2] = dc / det;
+  return true;
+}
+
+void drawCalScreen() {
+  tft.fillScreen(C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_TEXT, C_BG);
+  tft.drawString("Touch calibration", L.W / 2, L.H / 2 - 26, 2);
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString("Press the center of each target", L.W / 2, L.H / 2 - 6, 1);
+  tft.drawString("with a stylus until it moves", L.W / 2, L.H / 2 + 6, 1);
+  char b[20];
+  snprintf(b, sizeof b, "Point %d of 4", calStep + 1);
+  tft.setTextColor(C_ACCENT, C_BG);
+  tft.drawString(b, L.W / 2, L.H / 2 + 26, 2);
+  int x, y;
+  calTarget(calStep, x, y);
+  tft.drawCircle(x, y, 10, C_ACCENT);
+  tft.drawCircle(x, y, 3, C_ACCENT);
+  tft.drawFastHLine(x - 16, y, 33, C_ACCENT);
+  tft.drawFastVLine(x, y - 16, 33, C_ACCENT);
+}
+
+void startCalibration() {
+  screen = SCR_CAL;
+  calStep = 0;
+  drawCalScreen();
+}
+
+void showTouchTest() {
+  calStep = 4;
+  tft.fillScreen(C_BG);
+  drawTitleBar("Touch test", "Done", "Redo");
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString("Draw on the screen: dots should", L.W / 2, L.H / 2 - 6, 1);
+  tft.drawString("appear right under the stylus", L.W / 2, L.H / 2 + 6, 1);
+  for (int i = 0; i < 4; i++) { int x, y; calTarget(i, x, y); tft.drawCircle(x, y, 6, C_EDGE); }
+}
+
+void finishCalibration() {
+  float lx[4], ly[4], a[3], b[3];
+  for (int i = 0; i < 4; i++) { int tx, ty; calTarget(i, tx, ty); screenToLandscape(tx, ty, lx[i], ly[i]); }
+  bool ok = solveAffine(calRx, calRy, lx, 4, a) && solveAffine(calRx, calRy, ly, 4, b);
+  float worst = 0;
+  if (ok)
+    for (int i = 0; i < 4; i++) {
+      float ex = a[0] * calRx[i] + a[1] * calRy[i] + a[2] - lx[i];
+      float ey = b[0] * calRx[i] + b[1] * calRy[i] + b[2] - ly[i];
+      worst = max(worst, sqrtf(ex * ex + ey * ey));
+    }
+  if (!ok || worst > 20) {
+    tft.fillScreen(C_BG);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_RED, C_BG);
+    tft.drawString("Readings were inconsistent", L.W / 2, L.H / 2 - 8, 2);
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString("Let's try again", L.W / 2, L.H / 2 + 12, 2);
+    delay(1500);
+    startCalibration();
+    return;
+  }
+  for (int k = 0; k < 3; k++) { S.cal[k] = a[k]; S.cal[3 + k] = b[k]; }
+  S.calValid = true;
+  saveCal();
+  Serial.printf("touch cal: %.5f %.5f %.2f | %.5f %.5f %.2f (fit error %.1f px)\n",
+                S.cal[0], S.cal[1], S.cal[2], S.cal[3], S.cal[4], S.cal[5], worst);
+  showTouchTest();
+}
+
+void onCalPress(int x, int y) {
+  if (calStep >= 4) {                               // touch test
+    if (y < TITLE_H) {
+      if (x < 72) showSetup();
+      else if (x > L.W - 72) startCalibration();
+      return;
+    }
+    tft.fillCircle(x, y, 2, C_ACCENT);
+    return;
+  }
+  // average raw readings for a moment while the stylus rests on the target
+  long sx = 0, sy = 0;
+  int n = 0;
+  uint32_t t0 = millis();
+  while (millis() - t0 < 350) {
+    if (ts.touched()) {
+      TS_Point p = ts.getPoint();
+      if (p.z >= TS_MIN_Z) { sx += p.x; sy += p.y; n++; }
+    }
+    delay(8);
+  }
+  if (n < 8) return;
+  calRx[calStep] = (float)sx / n;
+  calRy[calStep] = (float)sy / n;
+  int tx, ty;
+  calTarget(calStep, tx, ty);
+  tft.fillCircle(tx, ty, 7, C_GREEN);
+  delay(200);
+  if (++calStep < 4) drawCalScreen();
+  else finishCalibration();
+}
+
+// ----- FT8 / FT4 decodes from jeSDR (WSJT-X UDP protocol) -----
+// jeSDR sends WSJT-X style UDP messages to the addresses set in its
+// More > Logging programs. Messages are Qt QDataStream, big-endian:
+//   magic 0xADBCCBDA, schema, type, id, then the payload.
+//   type 1 Status: dial freq (u64), mode (utf8) ...
+//   type 2 Decode: new (bool), time (ms since midnight), snr (i32), dt (double),
+//                  df (u32), mode (utf8), message (utf8), low confidence (bool)
+//   type 3 Clear
+const int FT8_MAX = 40;
+IPAddress wsjtFrom;              // jeSDR's address and port, learned from its packets
+uint16_t wsjtFromPort = 0;
+char wsjtId[32] = "jeSDR";
+int decSel = -1;                 // selected decode (ring index), -1 = none
+char decStatus[48] = "";
+uint32_t decStatusAt = 0;
+Ft8Decode ft8[FT8_MAX];
+int ft8Head = 0;
+bool ft8Dirty = false;
+uint64_t wsjtDial = 0;
+char wsjtMode[12] = "";
+
+class QReader {
+ public:
+  QReader(const uint8_t* p, int n) : p_(p), n_(n), i_(0), ok(true) {}
+  uint8_t u8() { if (i_ + 1 > n_) { ok = false; return 0; } return p_[i_++]; }
+  uint32_t u32() {
+    if (i_ + 4 > n_) { ok = false; return 0; }
+    uint32_t v = ((uint32_t)p_[i_] << 24) | ((uint32_t)p_[i_ + 1] << 16) | ((uint32_t)p_[i_ + 2] << 8) | p_[i_ + 3];
+    i_ += 4;
+    return v;
+  }
+  uint64_t u64() { uint64_t hi = u32(); return (hi << 32) | u32(); }
+  double f64() { uint64_t v = u64(); double d; memcpy(&d, &v, 8); return d; }
+  void str(char* out, int max) {
+    out[0] = 0;
+    uint32_t len = u32();
+    if (!ok || len == 0xFFFFFFFF) return;              // null string
+    if (i_ + (int)len > n_) { ok = false; return; }
+    int c = min((int)len, max - 1);
+    memcpy(out, p_ + i_, c);
+    out[c] = 0;
+    i_ += len;
+  }
+ private:
+  const uint8_t* p_;
+  int n_, i_;
+ public:
+  bool ok;
+};
+
+const char* ft8ModeName(const char* m) {
+  if (!strcmp(m, "~")) return "FT8";
+  if (!strcmp(m, "+")) return "FT4";
+  return m;
+}
+
+void ft8Clear() {
+  ft8Count = 0;
+  ft8Head = 0;
+  ft8Unseen = false;
+  ft8Dirty = dCtl = true;
+}
+
+void parseWsjtx(const uint8_t* b, int n) {
+  QReader r(b, n);
+  if (r.u32() != 0xADBCCBDA) return;
+  r.u32();                                             // schema
+  uint32_t type = r.u32();
+  char id[32];
+  r.str(id, sizeof id);
+  if (r.ok && id[0]) { strncpy(wsjtId, id, sizeof wsjtId - 1); }
+  if (!r.ok) return;
+  if (type == 1) {                                     // status
+    uint64_t dial = r.u64();
+    char mode[12];
+    r.str(mode, sizeof mode);
+    if (!r.ok) return;
+    if (dial != wsjtDial || strcmp(mode, wsjtMode)) {
+      wsjtDial = dial;
+      strncpy(wsjtMode, mode, sizeof wsjtMode - 1);
+      ft8Dirty = true;
+    }
+  } else if (type == 2) {                              // decode
+    r.u8();                                            // new
+    uint32_t ms = r.u32();
+    int32_t snr = (int32_t)r.u32();
+    double dt = r.f64();
+    uint32_t df = r.u32();
+    Ft8Decode d;
+    r.str(d.mode, sizeof d.mode);
+    r.str(d.msg, sizeof d.msg);
+    bool low = r.u8() != 0;
+    if (!r.ok && !d.msg[0]) return;                    // older senders may omit trailing fields
+    d.ms = ms;
+    d.snr = (int16_t)constrain(snr, -99, 99);
+    d.dt10 = (int16_t)constrain((int)lround(dt * 10), -99, 99);
+    d.df = (uint16_t)min(df, (uint32_t)9999);
+    d.lowConf = low;
+    ft8[ft8Head] = d;
+    ft8Head = (ft8Head + 1) % FT8_MAX;
+    if (ft8Count < FT8_MAX) ft8Count++;
+    if (decSel == ft8Head) decSel = -1;             // its slot was just reused
+    ft8Unseen = screen != SCR_DECODES;
+    ft8Dirty = dCtl = true;
+  } else if (type == 3) {                              // clear
+    ft8Clear();
+  }
+}
+
+void pollUdp() {
+  if (DEMO_MODE || WiFi.status() != WL_CONNECTED) { udpStarted = false; return; }
+  if (!udpStarted) {
+    IPAddress group;
+    if (strlen(WSJTX_MULTICAST) && group.fromString(WSJTX_MULTICAST)) udp.beginMulticast(group, WSJTX_UDP_PORT);
+    else udp.begin(WSJTX_UDP_PORT);
+    udpStarted = true;
+  }
+  static uint8_t buf[1024];
+  for (int k = 0; k < 8; k++) {
+    int n = udp.parsePacket();
+    if (n <= 0) break;
+    if (n > (int)sizeof buf) { udp.flush(); continue; }
+    n = udp.read(buf, sizeof buf);
+    if (n > 0) { wsjtFrom = udp.remoteIP(); wsjtFromPort = udp.remotePort(); parseWsjtx(buf, n); }
+  }
+}
+
+void demoDecodes() {                                   // a few sample lines for DEMO_MODE
+  static uint32_t last = 0;
+  static int k = 0;
+  if (strncmp(curMode(), "FT", 2)) return;
+  if (millis() - last < 2500) return;
+  last = millis();
+  const char* msgs[] = {"CQ K1ABC FN42", "W9XYZ K1ABC -12", "CQ DX JA1QRZ PM95", "K1ABC W9XYZ R-08",
+                        "CQ POTA N0CALL EN34", "VK2DEF G4HIJ IO91", "W9XYZ K1ABC RR73", "CQ EA8ZZ IL18"};
+  Ft8Decode d;
+  time_t now = time(nullptr);
+  d.ms = (uint32_t)((now % 86400) / 15 * 15) * 1000;
+  d.snr = (int16_t)random(-22, 10);
+  d.dt10 = (int16_t)random(-5, 12);
+  d.df = (uint16_t)random(300, 2700);
+  strcpy(d.mode, "~");
+  strncpy(d.msg, msgs[k++ % 8], sizeof d.msg - 1);
+  d.msg[sizeof d.msg - 1] = 0;
+  d.lowConf = random(10) == 0;
+  ft8[ft8Head] = d;
+  ft8Head = (ft8Head + 1) % FT8_MAX;
+  if (ft8Count < FT8_MAX) ft8Count++;
+  ft8Unseen = screen != SCR_DECODES;
+  ft8Dirty = dCtl = true;
+}
+
+void drawDecodesTitle() {
+  int x0 = 70, w = L.W - 140;
+  tft.fillRect(x0, 2, w, TITLE_H - 4, C_PANEL);
+  const char* m = wsjtMode[0] ? wsjtMode : (ft8Count ? ft8ModeName(ft8[(ft8Head + FT8_MAX - 1) % FT8_MAX].mode) : "FT8");
+  char t[32];
+  if (wsjtDial) snprintf(t, sizeof t, "%s %.3f", m, wsjtDial / 1e6);
+  else snprintf(t, sizeof t, "%s decodes", m);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_TEXT, C_PANEL);
+  tft.drawString(t, L.W / 2, 11, 2);
+  String st = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() + ":" + WSJTX_UDP_PORT : String("no Wi-Fi");
+  if (DEMO_MODE) st = "demo data";
+  bool showStatus = decStatus[0] && millis() - decStatusAt < 5000;
+  if (showStatus) st = decStatus;
+  tft.setTextColor(showStatus ? C_AMBER : C_DIM, C_PANEL);
+  tft.drawString(fitText(st, w, 1), L.W / 2, 26, 1);
+}
+
+const int DEC_FOOT_H = 30;
+const char* DEC_MODES[3] = {"FT8", "FT4", "FT2"};
+
+Rect decModeBtn(int i) {
+  int w = (L.W - 8) / 3;
+  Rect r = {(int16_t)(2 + i * (w + 2)), (int16_t)(L.H - DEC_FOOT_H + 2), (int16_t)w, (int16_t)(DEC_FOOT_H - 4)};
+  return r;
+}
+
+void drawDecodeFooter() {
+  tft.fillRect(0, L.H - DEC_FOOT_H, L.W, DEC_FOOT_H, C_BG);
+  tft.drawFastHLine(0, L.H - DEC_FOOT_H, L.W, C_EDGE);
+  bool avail = DEMO_MODE || consoleOk;
+  for (int i = 0; i < 3; i++) {
+    Rect r = decModeBtn(i);
+    const char* lbl;
+    uint16_t fill = C_PANEL, edge = C_EDGE, txt = C_TEXT;
+    if (decSel >= 0) {                              // a decode is selected
+      const char* SEL[3] = {"ANSWER", "HALT", "CANCEL"};
+      lbl = SEL[i];
+      if (i == 0) { fill = C_GREEN; txt = C_BG; edge = C_GREEN; }
+      if (i == 1) { fill = C_TXBG; txt = C_RED; edge = C_RED; }
+    } else {
+      lbl = DEC_MODES[i];
+      bool on = !strcmp(curMode(), DEC_MODES[i]);
+      if (on) { fill = C_PASS; edge = C_ACCENT; txt = C_ACCENT; }
+      if (!avail) txt = C_EDGE;
+    }
+    tft.fillRoundRect(r.x, r.y, r.w, r.h, 5, fill);
+    tft.drawRoundRect(r.x, r.y, r.w, r.h, 5, edge);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(txt, fill);
+    tft.drawString(lbl, r.x + r.w / 2, r.y + r.h / 2, 2);
+  }
+}
+
+void setDecStatus(const char* t) {
+  strncpy(decStatus, t, sizeof decStatus - 1);
+  decStatus[sizeof decStatus - 1] = 0;
+  decStatusAt = millis();
+}
+
+// WSJT-X "Reply" (type 4): the same message GridTracker sends when you click a decode
+void sendWsjtReply(const Ft8Decode& d) {
+  uint8_t b[200];
+  int o = 0;
+  auto u32 = [&](uint32_t v) { b[o++] = v >> 24; b[o++] = v >> 16; b[o++] = v >> 8; b[o++] = v; };
+  auto str = [&](const char* t) { uint32_t n = strlen(t); u32(n); memcpy(b + o, t, n); o += n; };
+  u32(0xADBCCBDA); u32(2); u32(4);
+  str(wsjtId);
+  u32(d.ms);
+  u32((uint32_t)(int32_t)d.snr);
+  double dt = d.dt10 / 10.0;
+  uint64_t dv; memcpy(&dv, &dt, 8);
+  u32((uint32_t)(dv >> 32)); u32((uint32_t)dv);
+  u32(d.df);
+  str(d.mode);
+  str(d.msg);
+  b[o++] = d.lowConf ? 1 : 0;
+  b[o++] = 0;                                       // keyboard modifiers
+  udp.beginPacket(wsjtFrom, wsjtFromPort);
+  udp.write(b, o);
+  udp.endPacket();
+}
+
+void drawDecodes() {
+  const int rh = 12, top = TITLE_H + 3;
+  int rows = (L.H - DEC_FOOT_H - top) / rh;
+  drawDecodeFooter();
+  tft.fillRect(0, TITLE_H, L.W, L.H - TITLE_H - DEC_FOOT_H, C_BG);
+  drawDecodesTitle();
+  if (!ft8Count) {
+    int cy = TITLE_H + (L.H - TITLE_H - DEC_FOOT_H) / 2;
+    const char* m = curMode();
+    bool ftMode = !strcmp(m, "FT8") || !strcmp(m, "FT4") || !strcmp(m, "FT2");
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(ftMode ? C_TEXT : C_AMBER, C_BG);
+    char t[48];
+    if (ftMode) snprintf(t, sizeof t, "Decoding %s...", m);
+    else snprintf(t, sizeof t, "The radio is in %s", m);
+    tft.drawString(t, L.W / 2, cy - 22, 2);
+    tft.setTextColor(C_DIM, C_BG);
+    if (ftMode) tft.drawString("decodes appear after each period", L.W / 2, cy - 4, 1);
+    else if (DEMO_MODE || consoleOk) tft.drawString("tap FT8, FT4 or FT2 below to start", L.W / 2, cy - 4, 1);
+    else tft.drawString("jeSDR console (port 8081) not reachable", L.W / 2, cy - 4, 1);
+    String me = (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("<this display>")) + ":" + WSJTX_UDP_PORT;
+    if (feedRegistered) tft.drawString("decode feed registered in jeSDR", L.W / 2, cy + 12, 1);
+    else {
+      tft.drawString("jeSDR > More > Logging programs >", L.W / 2, cy + 12, 1);
+      tft.drawString("WSJT-X UDP: add " + me, L.W / 2, cy + 24, 1);
+    }
+    return;
+  }
+  int maxc = (L.W - 6) / 6;
+  char line[96];
+  uint32_t prevSlot = 0xFFFFFFFF;
+  tft.setTextDatum(TL_DATUM);
+  for (int r = 0; r < rows && r < ft8Count; r++) {           // newest first
+    int idx = (ft8Head - 1 - r + 2 * FT8_MAX) % FT8_MAX;
+    const Ft8Decode& d = ft8[idx];
+    int y = top + r * rh;
+    unsigned long sec = d.ms / 1000;
+    uint32_t slot = d.ms / (strcmp(d.mode, "+") ? 15000 : 7500);
+    if (r && slot != prevSlot) tft.drawFastHLine(0, y - 1, L.W, C_GRID);   // new period
+    prevSlot = slot;
+    if (L.portrait)
+      snprintf(line, sizeof line, "%02lu%02lu%02lu %3d %4u %s", sec / 3600, (sec / 60) % 60, sec % 60, d.snr, d.df, d.msg);
+    else
+      snprintf(line, sizeof line, "%02lu%02lu%02lu %3d %4.1f %4u %-3s %s", sec / 3600, (sec / 60) % 60, sec % 60,
+               d.snr, d.dt10 / 10.0, d.df, ft8ModeName(d.mode), d.msg);
+    if ((int)strlen(line) > maxc) line[maxc] = 0;
+    bool cq = !strncmp(d.msg, "CQ ", 3) || !strcmp(d.msg, "CQ");
+    uint16_t bg = idx == decSel ? C_PASS : C_BG;
+    if (idx == decSel) tft.fillRect(0, y, L.W, rh, C_PASS);
+    tft.setTextColor(d.lowConf ? C_DIM : (cq ? C_GREEN : C_TEXT), bg);
+    tft.drawString(line, 3, y + 2, 1);
+  }
+}
+
+void showDecodes() {
+  screen = SCR_DECODES;
+  decSel = -1;
+  panelCtl = -1;
+  ft8Unseen = false;
+  tft.fillScreen(C_BG);
+  drawTitleBar("", "Close", "Clear");
+  drawDecodes();
+  ft8Dirty = false;
+}
+
+void onDecodesPress(int x, int y) {
+  if (y >= L.H - DEC_FOOT_H) {
+    for (int i = 0; i < 3; i++) {
+      if (!inRect(x, y, decModeBtn(i))) continue;
+      if (decSel >= 0) {
+        const Ft8Decode& d = ft8[decSel];
+        if (i == 0) {                               // ANSWER: jeSDR calls this station
+          if (DEMO_MODE) setDecStatus("demo: would answer");
+          else if (!wsjtFromPort) setDecStatus("no packets from jeSDR yet");
+          else { sendWsjtReply(d); char t[48]; snprintf(t, sizeof t, "answering: %.36s", d.msg); setDecStatus(t); }
+        } else if (i == 1) {                        // HALT
+          consoleQueue("ft8 halt");
+          setDecStatus("halt sent");
+        }
+        decSel = -1;
+      } else if (DEMO_MODE || consoleOk) {
+        setMode(DEC_MODES[i]);
+      }
+      drawDecodes();
+    }
+    return;
+  }
+  if (y >= TITLE_H + 3) {                           // tap a decode to select it
+    int r = (y - TITLE_H - 3) / 12;
+    if (r < ft8Count) {
+      int idx = (ft8Head - 1 - r + 2 * FT8_MAX) % FT8_MAX;
+      decSel = (decSel == idx) ? -1 : idx;
+      drawDecodes();
+    }
+    return;
+  }
+  if (y >= TITLE_H) return;
+  if (x < 72) showMain();
+  else if (x > L.W - 72) { ft8Clear(); drawDecodes(); ft8Dirty = false; }
+}
+
+// ============================================================================
+// Macros screen (full screen)
+//
+// CW ............ jeSDR's CW macros CWM1-8, sent with "cwtext <text>"
+// RTTY/PSK/JTTY . jeSDR's RTTY/PSK macros RTM1-8, sent with "<mode> send <text>"
+// FT8/FT4/FT2 ... CQ, HALT, HUNT, DECODES, plus four editable free-text macros
+//                 M1-M4 ("ft8 cq|halt|hunt", "ft8 text <text>")
+// voice ......... voice keyer messages 1-8 ("vk play N")
+// {MYCALL} and {MYGRID} come from jeSDR; {CALL} and {RST} from the fields on top.
+// The display fills the variables in itself and refuses to send a macro with an
+// empty or unknown one. STOP sends the mode's stop command and "rx".
+// ============================================================================
+enum MacroSetId { MS_NONE, MS_CW, MS_TEXT, MS_FT, MS_VOICE, MS_JS8 };
+char macroStatus[64] = "";
+bool ftHunt = false;
+bool lastMacroPtt = false;
+
+int macroSet() {
+  const char* m = curMode();
+  if (!strncmp(m, "CW", 2)) return MS_CW;
+  if (!strcmp(m, "RTTY") || !strcmp(m, "PSK") || !strcmp(m, "JTTY")) return MS_TEXT;
+  if (!strncmp(m, "FT", 2)) return MS_FT;
+  if (!strcmp(m, "USB") || !strcmp(m, "LSB") || !strcmp(m, "AM") || !strcmp(m, "FM")) return MS_VOICE;
+  if (!strcmp(m, "JS8")) return MS_JS8;
+  return MS_NONE;
+}
+
+String macroSetName(bool longForm) {
+  switch (macroSet()) {
+    case MS_CW:    return longForm ? "CW MACROS" : "CW";
+    case MS_TEXT:  return longForm ? String(curMode()) + " MACROS" : String(curMode());
+    case MS_FT:    return longForm ? String(curMode()) + " CONTROL" : String(curMode());
+    case MS_VOICE: return longForm ? "VOICE KEYER" : "VK";
+    case MS_JS8:   return longForm ? "JS8" : "JS8";
+  }
+  return longForm ? "MACROS" : "--";
+}
+
+bool macroHasDx() { int m = macroSet(); return m == MS_CW || m == MS_TEXT; }
+bool macroCanType() { int m = macroSet(); return m == MS_CW || m == MS_TEXT || m == MS_JS8; }
+
+void setMacroStatus(const char* t) {
+  strncpy(macroStatus, t, sizeof macroStatus - 1);
+  macroStatus[sizeof macroStatus - 1] = 0;
+}
+
+void macroSplit(const char* raw, char* label, int ll, const char** text) {
+  const char* bar = strchr(raw, '|');
+  if (bar) {
+    int n = min((int)(bar - raw), ll - 1);
+    memcpy(label, raw, n);
+    label[n] = 0;
+    *text = bar + 1;
+  } else {
+    strncpy(label, raw, ll - 1);
+    label[ll - 1] = 0;
+    *text = raw;
+  }
+}
+
+// fills in {MYCALL} {MYGRID} {CALL} {RST}; false + reason if one is empty or unknown
+bool expandMacro(const char* in, char* out, int cap, char* why, int wcap) {
+  int o = 0;
+  why[0] = 0;
+  while (*in && o < cap - 1) {
+    if (*in == '{') {
+      const char* e = strchr(in, '}');
+      if (e) {
+        char var[16];
+        int n = min((int)(e - in - 1), 15);
+        memcpy(var, in + 1, n);
+        var[n] = 0;
+        const char* val = nullptr;
+        if (!strcasecmp(var, "MYCALL")) val = myCall;
+        else if (!strcasecmp(var, "MYGRID")) val = myGrid;
+        else if (!strcasecmp(var, "CALL")) val = dxCall.c_str();
+        else if (!strcasecmp(var, "RST")) val = dxRst.c_str();
+        if (!val) { snprintf(why, wcap, "{%s} is unknown", var); return false; }
+        if (!*val) { snprintf(why, wcap, "{%s} is empty", var); return false; }
+        while (*val && o < cap - 1) out[o++] = *val++;
+        in = e + 1;
+        continue;
+      }
+    }
+    out[o++] = *in++;
+  }
+  out[o] = 0;
+  return true;
+}
+
+void modeLower(char* out, int cap) {
+  int k = 0;
+  for (const char* p = curMode(); *p && k < cap - 1; p++) out[k++] = tolower(*p);
+  out[k] = 0;
+}
+
+// send text in the current mode (macro or typed)
+void macroSendText(const char* text) {
+  if (!DEMO_MODE && !consoleOk) { setMacroStatus("jeSDR console not reachable"); return; }
+  char cmd[160], m[8];
+  int ms = macroSet();
+  if (ms == MS_CW) {
+    char up[130];
+    int k = 0;
+    for (const char* p = text; *p && k < 129; p++) up[k++] = toupper(*p);
+    up[k] = 0;
+    snprintf(cmd, sizeof cmd, "cwtext %s", up);
+  } else if (ms == MS_TEXT || ms == MS_JS8) {
+    modeLower(m, sizeof m);
+    snprintf(cmd, sizeof cmd, "%s send %s", m, text);
+  } else {
+    return;
+  }
+  if (DEMO_MODE) { char t[64]; snprintf(t, sizeof t, "demo: %.54s", text); setMacroStatus(t); return; }
+  consoleQueue(cmd);
+  char t[64];
+  snprintf(t, sizeof t, "sent: %.56s", text);
+  setMacroStatus(t);
+}
+
+void macroCommand(const char* cmd, const char* status) {
+  if (!DEMO_MODE && !consoleOk) { setMacroStatus("jeSDR console not reachable"); return; }
+  if (!DEMO_MODE) consoleQueue(cmd);
+  setMacroStatus(status);
+}
+
+void macroStop() {
+  char cmd[24], m[8];
+  switch (macroSet()) {
+    case MS_CW:    strcpy(cmd, "cwstop"); break;
+    case MS_FT:    strcpy(cmd, "ft8 halt"); break;
+    case MS_VOICE: strcpy(cmd, "vk stop"); break;
+    case MS_JS8:   strcpy(cmd, "js8 halt"); break;
+    case MS_TEXT:  modeLower(m, sizeof m); snprintf(cmd, sizeof cmd, "%s stop", m); break;
+    default:       cmd[0] = 0; break;
+  }
+  if (!DEMO_MODE) {
+    if (cmd[0]) consoleQueue(cmd);
+    consoleQueue("rx");                             // un-key, whatever keyed it
+  }
+  setMacroStatus("STOP sent");
+}
+
+// ----- layout -----
+const int MAC_DX_H = 28;
+const int MAC_BOT_H = 34;
+int macroCols() { return L.portrait ? 2 : 4; }
+int macroRows() { return L.portrait ? 4 : 2; }
+int macroTop() { return TITLE_H + (macroHasDx() ? MAC_DX_H + 6 : 4); }
+
+Rect macroCell(int i) {
+  int top = macroTop(), bot = L.H - MAC_BOT_H - 4;
+  int cols = macroCols(), rows = macroRows();
+  int cw = (L.W - 4) / cols, ch = (bot - top) / rows;
+  Rect r = {(int16_t)(2 + (i % cols) * cw + 1), (int16_t)(top + (i / cols) * ch + 1), (int16_t)(cw - 2), (int16_t)(ch - 2)};
+  return r;
+}
+
+Rect dxCallRect() { Rect r = {2, (int16_t)(TITLE_H + 3), (int16_t)((L.W - 8) * 62 / 100), MAC_DX_H}; return r; }
+Rect dxRstRect() {
+  Rect c = dxCallRect();
+  Rect r = {(int16_t)(c.x + c.w + 4), c.y, (int16_t)(L.W - c.w - 8), MAC_DX_H};
+  return r;
+}
+Rect macroTypeBtn() {
+  int w = L.portrait ? 64 : 76;
+  Rect r = {2, (int16_t)(L.H - MAC_BOT_H), (int16_t)w, (int16_t)(MAC_BOT_H - 2)};
+  return r;
+}
+
+// label + preview for cell i of the current set; false = empty cell
+bool macroCellInfo(int i, char* label, int ll, char* preview, int pl, bool& hot) {
+  hot = false;
+  preview[0] = 0;
+  switch (macroSet()) {
+    case MS_CW: case MS_TEXT: {
+      const char* raw = macroSet() == MS_CW ? cwMacro[i] : rtMacro[i];
+      const char* text;
+      macroSplit(raw, label, ll, &text);
+      strncpy(preview, text, pl - 1);
+      preview[pl - 1] = 0;
+      return raw[0] != 0;
+    }
+    case MS_FT: {
+      if (i >= 4) {                                 // editable FT macros
+        const String& m = S.ftm[i - 4];
+        if (!m.length()) {
+          snprintf(label, ll, "M%d", i - 3);
+          strncpy(preview, ftEdit ? "tap to edit" : "empty", pl - 1); preview[pl - 1] = 0;
+          return true;
+        }
+        const char* text;
+        macroSplit(m.c_str(), label, ll, &text);
+        strncpy(preview, ftEdit ? "tap to edit" : text, pl - 1); preview[pl - 1] = 0;
+        hot = ftEdit;
+        return true;
+      }
+      const char* L8[4] = {"CQ", "HALT", "HUNT", "DECODES"};
+      const char* P8[4] = {"call CQ next slot", "stop transmitting", "", "decode list"};
+      strncpy(label, L8[i], ll - 1); label[ll - 1] = 0;
+      strncpy(preview, i == 2 ? (ftHunt ? "on" : "off") : P8[i], pl - 1); preview[pl - 1] = 0;
+      hot = (i == 1) || (i == 2 && ftHunt);
+      return true;
+    }
+    case MS_VOICE: {
+      const char* VK[8] = {"CQ", "QRZ", "73", "MSG 4", "MSG 5", "MSG 6", "MSG 7", "MSG 8"};
+      strncpy(label, VK[i], ll - 1); label[ll - 1] = 0;
+      snprintf(preview, pl, "voice keyer %d", i + 1);
+      return true;
+    }
+  }
+  return false;
+}
+
+void drawMacroTitle() {
+  tft.fillRect(0, 0, L.W, TITLE_H, C_PANEL);
+  tft.drawFastHLine(0, TITLE_H - 1, L.W, C_EDGE);
+  tft.drawRoundRect(3, 4, 64, TITLE_H - 8, 5, C_ACCENT);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_ACCENT, C_PANEL);
+  tft.drawString("Close", 35, TITLE_H / 2, 2);
+  tft.fillRoundRect(L.W - 67, 4, 64, TITLE_H - 8, 5, C_RED);   // STOP, always available
+  tft.setTextColor(C_TEXT, C_RED);
+  tft.drawString("STOP", L.W - 35, TITLE_H / 2, 2);
+  tft.setTextColor(C_TEXT, C_PANEL);
+  tft.drawString(macroSetName(true), L.W / 2, 11, 2);
+  char line[40];
+  if (rig.ptt) {
+    tft.setTextColor(C_RED, C_PANEL);
+    tft.drawString("TRANSMITTING", L.W / 2, 26, 1);
+  } else {
+    if (macroSet() == MS_CW && CTL[C_WPM].known) snprintf(line, sizeof line, "%d wpm  %s", (int)CTL[C_WPM].value, myCall);
+    else snprintf(line, sizeof line, "%s", myCall[0] ? myCall : "MYCALL not set in jeSDR");
+    tft.setTextColor(myCall[0] ? C_DIM : C_AMBER, C_PANEL);
+    tft.drawString(line, L.W / 2, 26, 1);
+  }
+}
+
+void drawMacroBottom() {
+  int y = L.H - MAC_BOT_H;
+  tft.fillRect(0, y - 2, L.W, MAC_BOT_H + 2, C_BG);
+  Rect r = macroTypeBtn();
+  bool ft = macroSet() == MS_FT;
+  bool en = ft || macroCanType();
+  tft.fillRoundRect(r.x, r.y, r.w, r.h, 5, C_PANEL);
+  tft.drawRoundRect(r.x, r.y, r.w, r.h, 5, en ? C_ACCENT : C_GRID);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(en ? C_ACCENT : C_EDGE, C_PANEL);
+  if (ft && ftEdit) {
+    tft.fillRoundRect(r.x, r.y, r.w, r.h, 5, C_ACCENT);
+    tft.setTextColor(C_BG, C_ACCENT);
+  }
+  tft.drawString(ft ? (ftEdit ? "DONE" : "EDIT") : "TYPE", r.x + r.w / 2, r.y + r.h / 2, 2);
+  int sx = r.x + r.w + 6, sw = L.W - sx - 2;
+  tft.setTextDatum(ML_DATUM);
+  tft.setTextColor(macroStatus[0] ? C_TEXT : C_DIM, C_BG);
+  String st = macroStatus[0] ? String(macroStatus) : String(macroCanType() ? "tap a macro or TYPE" : "");
+  if (ft && ftEdit) st = "edit mode: tap M1-M4 to change them";
+  tft.drawString(fitText(st, sw, 1), sx, y + MAC_BOT_H / 2 - 1, 1);
+}
+
+void drawMacroDx() {
+  if (!macroHasDx()) return;
+  Rect c = dxCallRect(), r = dxRstRect();
+  tft.fillRect(0, TITLE_H, L.W, MAC_DX_H + 6, C_BG);
+  const Rect* rs[2] = {&c, &r};
+  const char* cap[2] = {"CALL", "RST"};
+  String val[2] = {dxCall, dxRst};
+  for (int i = 0; i < 2; i++) {
+    const Rect& q = *rs[i];
+    tft.fillRoundRect(q.x, q.y, q.w, q.h, 5, C_PANEL);
+    tft.drawRoundRect(q.x, q.y, q.w, q.h, 5, C_EDGE);
+    tft.setTextDatum(ML_DATUM);
+    tft.setTextColor(C_DIM, C_PANEL);
+    int cw = tft.drawString(cap[i], q.x + 6, q.y + q.h / 2, 1);
+    tft.setTextColor(val[i].length() ? C_TEXT : C_EDGE, C_PANEL);
+    tft.drawString(val[i].length() ? val[i] : String("tap to enter"), q.x + 12 + cw, q.y + q.h / 2, 2);
+  }
+}
+
+void drawMacros() {
+  tft.fillScreen(C_BG);
+  drawMacroTitle();
+  drawMacroDx();
+  int ms = macroSet();
+  if (ms == MS_NONE || ms == MS_JS8) {
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_DIM, C_BG);
+    int cy = (TITLE_H + L.H - MAC_BOT_H) / 2;
+    if (ms == MS_JS8) tft.drawString("JS8: use TYPE to send a message", L.W / 2, cy, 2);
+    else {
+      char t[48];
+      snprintf(t, sizeof t, "No macros in %s", curMode());
+      tft.drawString(t, L.W / 2, cy - 10, 2);
+      tft.drawString("switch to CW, RTTY, PSK, FT8 or a voice mode", L.W / 2, cy + 10, 1);
+    }
+  } else {
+    for (int i = 0; i < 8; i++) {
+      Rect r = macroCell(i);
+      char label[24], preview[100];
+      bool hot;
+      if (!macroCellInfo(i, label, sizeof label, preview, sizeof preview, hot)) {
+        tft.drawRoundRect(r.x, r.y, r.w, r.h, 6, C_GRID);
+        continue;
+      }
+      bool stop = ms == MS_FT && i == 1;
+      uint16_t fill = stop ? C_TXBG : (hot ? C_PASS : C_PANEL);
+      uint16_t edge = stop ? C_RED : (hot ? C_GREEN : C_EDGE);
+      tft.fillRoundRect(r.x, r.y, r.w, r.h, 6, fill);
+      tft.drawRoundRect(r.x, r.y, r.w, r.h, 6, edge);
+      tft.setTextDatum(MC_DATUM);
+      tft.setTextColor(stop ? C_RED : C_TEXT, fill);
+      int font = tft.textWidth(label, 4) <= r.w - 8 ? 4 : 2;
+      tft.drawString(label, r.x + r.w / 2, r.y + r.h / 2 - 7, font);
+      tft.setTextColor(C_DIM, fill);
+      tft.drawString(fitText(preview, r.w - 6, 1), r.x + r.w / 2, r.y + r.h / 2 + 14, 1);
+    }
+  }
+  drawMacroBottom();
+  macroDirty = false;
+}
+
+void showMacros() {
+  screen = SCR_MACROS;
+  panelCtl = -1;
+  if (!DEMO_MODE) macroFetch = true;                // refresh from jeSDR every time
+  lastMacroPtt = rig.ptt;
+  drawMacros();
+}
+
+void onMacroCell(int i) {
+  char label[24], preview[100];
+  bool hot;
+  if (!macroCellInfo(i, label, sizeof label, preview, sizeof preview, hot)) return;
+  char status[64];
+  switch (macroSet()) {
+    case MS_CW: case MS_TEXT: {
+      const char* raw = macroSet() == MS_CW ? cwMacro[i] : rtMacro[i];
+      const char* text;
+      char lab[24], out[130], why[40];
+      macroSplit(raw, lab, sizeof lab, &text);
+      if (!expandMacro(text, out, sizeof out, why, sizeof why)) {
+        snprintf(status, sizeof status, "%s: not sent, %s", lab, why);
+        setMacroStatus(status);
+        break;
+      }
+      macroSendText(out);
+      break;
+    }
+    case MS_FT:
+      if (i == 0) macroCommand("ft8 cq", "CQ: calling in the next slot");
+      else if (i == 1) macroCommand("ft8 halt", "HALT sent");
+      else if (i == 2) { ftHunt = !ftHunt; macroCommand(ftHunt ? "ft8 hunt on" : "ft8 hunt off", ftHunt ? "hunt on" : "hunt off"); }
+      else if (i == 3) { showDecodes(); return; }
+      else if (ftEdit) {                            // edit mode: open the macro on the keyboard
+        ftEditIdx = i - 4;
+        char t[48];
+        snprintf(t, sizeof t, "FT macro %d   LABEL|text   e.g. TNX|TNX 73 GL", i - 3);
+        showKeyboard(KT_FTMACRO, t, S.ftm[ftEditIdx]);
+        return;
+      } else {                                      // send the macro as FT free text
+        const String& m = S.ftm[i - 4];
+        if (!m.length()) { setMacroStatus("empty macro: tap EDIT to set it"); break; }
+        const char* text;
+        char lab[24], out[64], why[40], cmd[96];
+        macroSplit(m.c_str(), lab, sizeof lab, &text);
+        if (!expandMacro(text, out, sizeof out, why, sizeof why)) {
+          snprintf(status, sizeof status, "%s: not sent, %s", lab, why);
+          setMacroStatus(status);
+          break;
+        }
+        for (char* q = out; *q; q++) *q = toupper(*q);
+        snprintf(cmd, sizeof cmd, "ft8 text %s", out);
+        snprintf(status, sizeof status, "free text: %.48s", out);
+        macroCommand(cmd, status);
+      }
+      break;
+    case MS_VOICE: {
+      char cmd[16];
+      snprintf(cmd, sizeof cmd, "vk play %d", i + 1);
+      snprintf(status, sizeof status, "voice keyer %d (%s)", i + 1, label);
+      macroCommand(cmd, status);
+      break;
+    }
+  }
+  drawMacros();
+}
+
+void onMacrosPress(int x, int y) {
+  if (y < TITLE_H) {
+    if (x < 72) { ftEdit = false; showMain(); }
+    else if (x > L.W - 72) { macroStop(); drawMacroBottom(); }
+    return;
+  }
+  if (macroHasDx()) {
+    if (inRect(x, y, dxCallRect())) { showKeyboard(KT_DXCALL, "Call sign of the station you're working", dxCall); return; }
+    if (inRect(x, y, dxRstRect())) { showKeyboard(KT_RST, "Report to send ({RST})", dxRst); return; }
+  }
+  if (inRect(x, y, macroTypeBtn()) && macroSet() == MS_FT) {
+    ftEdit = !ftEdit;
+    macroStatus[0] = 0;
+    drawMacros();
+    return;
+  }
+  if (inRect(x, y, macroTypeBtn())) {
+    if (macroCanType()) showKeyboard(KT_MTEXT, String("Text to send in ") + curMode(), "");
+    return;
+  }
+  int ms = macroSet();
+  if (ms == MS_NONE || ms == MS_JS8) return;
+  for (int i = 0; i < 8; i++)
+    if (inRect(x, y, macroCell(i))) { onMacroCell(i); return; }
+}
+
+// ============================================================================
+// Touch
+// ============================================================================
+bool readTouch(int& x, int& y) {
+  if (!ts.touched()) return false;
+  TS_Point p = ts.getPoint();
+  if (p.z < TS_MIN_Z) return false;
+#if TOUCH_DEBUG
+  Serial.printf("raw x=%d y=%d z=%d\n", p.x, p.y, p.z);
+#endif
+  // raw -> landscape (rotation 1) coordinates first
+  int lx, ly;
+  if (S.calValid) {                                 // on-screen calibration
+    lx = (int)lroundf(S.cal[0] * p.x + S.cal[1] * p.y + S.cal[2]);
+    ly = (int)lroundf(S.cal[3] * p.x + S.cal[4] * p.y + S.cal[5]);
+  } else {                                          // defaults from config.h
+    lx = map(p.x, TS_MINX, TS_MAXX, 0, 319);
+    ly = map(p.y, TS_MINY, TS_MAXY, 0, 239);
+    if (TOUCH_FLIP_X) lx = 319 - lx;
+    if (TOUCH_FLIP_Y) ly = 239 - ly;
+  }
+  lx = constrain(lx, 0, 319);
+  ly = constrain(ly, 0, 239);
+  // then turned to match the display rotation
+  switch (S.rot) {
+    case 0:  x = 239 - ly; y = lx;       break;
+    case 2:  x = ly;       y = 319 - lx; break;
+    case 3:  x = 319 - lx; y = 239 - ly; break;
+    default: x = lx;       y = ly;       break;
+  }
+  return true;
+}
+
+Target hitPanel(int x, int y) {
+  if (inRect(x, y, panelClose())) return T_P_CLOSE;
+  Rect b = panelBar();
+  Rect bb = {b.x, (int16_t)(b.y - 6), b.w, (int16_t)(b.h + 12)};
+  if (inRect(x, y, bb)) return T_P_BAR;
+  for (int i = 0; i < panelBtnCount(panelCtl); i++)
+    if (inRect(x, y, panelBtn(panelCtl, i))) return (Target)(T_P_DN + i);
+  return T_P_NONE;
+}
+
+Target hitMain(int x, int y) {
+  if (inRect(x, y, L.band)) return T_BAND;
+  if (inRect(x, y, L.mode)) return T_MODE;
+  if (inRect(x, y, L.freq)) return T_FREQ;
+  if (y >= L.scoY && y < L.scoY + L.scoH) return panelCtl >= 0 ? hitPanel(x, y) : T_SCOPE;
+  int i = constrain((x - 2) / (L.tileW + 2), 0, 4);
+  if (y >= L.ctlY && y < L.ctlY + L.ctlH) { hitIdx = i; return i < 4 ? T_CTL : T_PAGE; }
+  if (y >= L.tileY) {
+    const Target t[] = {T_TUNE_DN, T_FREQKEY, T_TUNE_UP, T_LOCK, T_SETUP};
+    return t[i];
+  }
+  return T_NONE;
+}
+
+void tune(int dir) {
+  if (locked) return;
+  int64_t f = rig.freq;
+  int64_t base = (f / tuneStep) * tuneStep;
+  if (f != base) f = dir > 0 ? base + tuneStep : base;
+  else f += (int64_t)dir * tuneStep;
+  setFreq((uint32_t)f);
+}
+
+
+
+
+
+
+
+void onPanelPress(Target t, int x) {
+  if (panelCtl < 0) return;
+  panelTouched = millis();
+  Ctl& c = CTL[panelCtl];
+  switch (t) {
+    case T_P_CLOSE: closePanel(); return;
+    case T_P_BAR: { Rect b = panelBar(); ctlSetFraction(panelCtl, (float)(x - b.x) / b.w); break; }
+    case T_P_DN: ctlStep(panelCtl, -1); break;
+    case T_P_UP: ctlStep(panelCtl, +1); break;
+    case T_P_TOGGLE: c.on = !c.on; c.known = true; ctlSendOffset(panelCtl); dCtl = dSub = true; break;
+    case T_P_CLR: c.offset = 0; c.known = true; ctlSendOffset(panelCtl); dCtl = dSub = true; break;
+    default: break;
+  }
+  dPanel = true;
+}
+
+void onMainPress(Target t, int x, int y) {
+  switch (t) {
+    case T_BAND: if (!locked) showBandSheet(); break;
+    case T_MODE: if (!locked) showModeSheet(); break;
+    case T_FREQ: {
+      int rx = x - L.freq.x;
+      for (int i = 0; i < nDigits; i++)
+        if (rx >= digits[i].x0 - 2 && rx <= digits[i].x1 + 2) {
+          tuneStep = digits[i].place;
+          dHeader = dTiles = true;
+          break;
+        }
+      break;
+    }
+    case T_SCOPE:
+      if (wfMode() && !locked) {                    // tap to tune
+        float off = (x - L.W / 2) * (float)SPANS[S.spanIdx] / L.W;
+        uint32_t f = (uint32_t)((int64_t)rig.freq + (int64_t)off);
+        setFreq((f + 5) / 10 * 10);
+      }
+      break;
+    case T_CTL:     ctlTap(curPages()[pageIdx].ids[hitIdx]); break;
+    case T_PAGE:    closePanel(); pageIdx = (pageIdx + 1) % NPAGES; dCtl = true; break;
+    case T_TUNE_DN: tune(-1); break;
+    case T_TUNE_UP: tune(+1); break;
+    case T_FREQKEY: if (!locked) showFreqEntry(); break;
+    case T_LOCK:    locked = !locked; dHeader = dSub = dTiles = true; break;
+    case T_SETUP:   panelCtl = -1; showSetup(); break;
+    case T_P_DN: case T_P_UP: case T_P_TOGGLE: case T_P_CLR: case T_P_BAR: case T_P_CLOSE:
+      onPanelPress(t, x);
+      break;
+    default: break;
+  }
+  (void)y;
+}
+
+void onSetupPress(int x, int y) {
+  if (y < TITLE_H) {
+    if (x < 72) {                                   // Done
+      saveSettings();
+      if (netDirty) { startNetwork(); netDirty = false; }
+      setupPage = 0;
+      showMain();
+    } else if (x > L.W - 72) {                      // More / Back
+      setupPage ^= 1;
+      showSetup();
+    }
+    return;
+  }
+  int r = setupFirst() + (y - TITLE_H) / setupRowH();
+  if (r >= setupLast()) return;
+  switch (r) {
+    case R_SSID: showWifi(); break;
+    case R_PASS: showKeyboard(KT_PASS, "Wi-Fi password for " + S.ssid, S.pass); break;
+    case R_HOST: showKeyboard(KT_HOST, "IP address of the radio running jeSDR", S.host); break;
+    case R_ROT: {
+      int k = 0;
+      while (k < 4 && ROT_ORDER[k] != S.rot) k++;
+      S.rot = ROT_ORDER[(k + 1) % 4];
+      saveSettings();
+      applyRotation();
+      showSetup();
+      break;
+    }
+    case R_CAL: startCalibration(); break;
+    case R_INV:
+      S.invert = !S.invert;
+      tft.invertDisplay(S.invert);
+      saveSettings();
+      showSetup();
+      break;
+    case R_WF:    S.wf = !S.wf; updateIqWanted(); dScope = true; drawSetupRow(R_WF); break;
+    case R_SPAN:  S.spanIdx = (S.spanIdx + 1) % NSPANS; wfStatsInit = false; drawSetupRow(R_SPAN); break;
+    case R_IQINV: S.inv = !S.inv; drawSetupRow(R_IQINV); break;
+    case R_RESET:
+      if (resetArmedAt && millis() - resetArmedAt < 4000) resetAllSettings();
+      resetArmedAt = millis();
+      drawSetupRow(R_RESET);
+      break;
+  }
+}
+
+void onWifiPress(int x, int y) {
+  if (y < TITLE_H) {
+    if (x < 72) showSetup();
+    else if (x > L.W - 72) scanWifi();
+    return;
+  }
+  int i = (y - TITLE_H) / wifiRowH();
+  int shown = min(netCount, wifiRows() - 1);
+  if (i < shown) {
+    if (netOpen[i]) {
+      S.ssid = netSsid[i];
+      S.pass = "";
+      saveSettings();
+      startNetwork();
+      showSetup();
+    } else {
+      pendingSsid = netSsid[i];
+      showKeyboard(KT_PASS, "Password for " + pendingSsid, pendingSsid == S.ssid ? S.pass : String(""));
+    }
+  } else if (i == shown) {
+    showKeyboard(KT_SSID, "Network name (SSID)", "");
+  }
+}
+
+void onKeyPress(int x, int y) {
+  if (y < KB_TOP) return;
+  int rh = kbRowH(), kw = kbKeyW();
+  int r = (y - KB_TOP) / rh;
+  if (r < 4) {
+    int c = min(x / kw, 9);
+    if (kbText.length() < 63) kbText += KB_ROWS[kbLayer][r][c];
+    drawKbField();
+    return;
+  }
+  int xx = 0;
+  for (int k = 0; k < 6; k++) {
+    int w = (k == 5) ? L.W - xx : (int)(KB_SPECIAL_U[k] * kw);
+    if (x >= xx && x < xx + w) {
+      switch (k) {
+        case 0: kbLayer = kbLayer == 1 ? 0 : 1; drawKeyboard(); break;
+        case 1: kbLayer = kbLayer == 2 ? 0 : 2; drawKeyboard(); break;
+        case 2: if (kbText.length() < 63) kbText += ' '; drawKbField(); break;
+        case 3: if (kbText.length()) kbText.remove(kbText.length() - 1); drawKbField(); break;
+        case 4: keyboardDone(false); break;
+        case 5: keyboardDone(true); break;
+      }
+      return;
+    }
+    xx += w;
+  }
+}
+
+void handleTouch() {
+  static bool active = false;
+  static Target tgt = T_NONE;
+  static uint32_t pressedAt = 0, lastRepeat = 0, lastSeen = 0;
+  int x, y;
+  bool down = readTouch(x, y);
+  uint32_t now = millis();
+
+  if (down) {
+    lastSeen = now;
+    if (!active) {
+      active = true;
+      pressedAt = lastRepeat = now;
+      tgt = T_NONE;
+      switch (screen) {
+        case SCR_MAIN:  tgt = hitMain(x, y); onMainPress(tgt, x, y); break;
+        case SCR_SETUP: onSetupPress(x, y); break;
+        case SCR_WIFI:  onWifiPress(x, y); break;
+        case SCR_KEYS:  onKeyPress(x, y); break;
+        case SCR_BAND: case SCR_MODE: onSheetPress(x, y); break;
+        case SCR_FREQ:  onFreqPress(x, y); break;
+        case SCR_CAL:   onCalPress(x, y); break;
+        case SCR_DECODES: onDecodesPress(x, y); break;
+        case SCR_MACROS:  onMacrosPress(x, y); break;
+      }
+    } else if (screen == SCR_CAL && calStep >= 4 && y > TITLE_H) {
+      tft.fillCircle(x, y, 2, C_ACCENT);              // touch test: draw while dragging
+    } else if (screen == SCR_MAIN) {
+      bool rep = now - pressedAt > 450 && now - lastRepeat > 90;
+      if (rep && (tgt == T_TUNE_DN || tgt == T_TUNE_UP)) {            // hold to keep tuning
+        lastRepeat = now;
+        tune(tgt == T_TUNE_DN ? -1 : +1);
+      } else if (rep && (tgt == T_P_DN || tgt == T_P_UP)) {           // hold - / +
+        lastRepeat = now;
+        onPanelPress(tgt, x);
+      } else if (tgt == T_P_BAR && now - lastRepeat > 80) {           // drag along the bar
+        lastRepeat = now;
+        onPanelPress(T_P_BAR, x);
+      }
+    }
+  } else if (active && now - lastSeen > 60) {        // debounce the resistive panel
+    active = false;
+    tgt = T_NONE;
+  }
+}
+
+// ============================================================================
+// Setup / loop
+// ============================================================================
+// ============================================================================
+// Screenshots
+//
+// Pixels are read back from the display controller (readRectRGB), so a
+// screenshot shows exactly what is on the glass, in any rotation.
+//
+// USB: the PC sends "SCR\n" over the serial port. The reply is
+//   "JSCR", width (u16 LE), height (u16 LE), format (u8, 1 = RLE565),
+//   then per row: byte count (u16 LE) + runs of [count u8, RGB565 color u16 LE],
+//   then "DONE". tools/jesdr_screen.py turns that into PNG files or a live window.
+//
+// Wi-Fi: http://<display-ip>/ shows the live screen with a "Save PNG" button;
+//        http://<display-ip>/screen.bmp is the raw image.
+// ============================================================================
+static uint8_t shotRgb[320 * 3];
+static uint8_t shotOut[320 * 3 + 2];
+
+void sendScreenSerial() {
+  const int W = L.W, H = L.H;
+  Serial.write((const uint8_t*)"JSCR", 4);
+  uint8_t hdr[5] = {(uint8_t)(W & 255), (uint8_t)(W >> 8), (uint8_t)(H & 255), (uint8_t)(H >> 8), 1};
+  Serial.write(hdr, 5);
+  for (int y = 0; y < H; y++) {
+    tft.readRectRGB(0, y, W, 1, shotRgb);
+    int o = 2, x = 0;
+    while (x < W) {
+      const uint8_t* p = shotRgb + x * 3;
+      uint16_t c = ((p[0] & 0xF8) << 8) | ((p[1] & 0xFC) << 3) | (p[2] >> 3);
+      int run = 1;
+      while (x + run < W && run < 255) {
+        const uint8_t* q = shotRgb + (x + run) * 3;
+        if ((((q[0] & 0xF8) << 8) | ((q[1] & 0xFC) << 3) | (q[2] >> 3)) != c) break;
+        run++;
+      }
+      shotOut[o++] = (uint8_t)run;
+      shotOut[o++] = c & 255;
+      shotOut[o++] = c >> 8;
+      x += run;
+    }
+    shotOut[0] = (o - 2) & 255;
+    shotOut[1] = (o - 2) >> 8;
+    Serial.write(shotOut, o);
+  }
+  Serial.write((const uint8_t*)"DONE", 4);
+}
+
+void pollSerialCmd() {
+  static char buf[16];
+  static int n = 0;
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') {
+      buf[n] = 0;
+      if (!strcmp(buf, "SCR")) sendScreenSerial();
+      n = 0;
+    } else if (n < (int)sizeof(buf) - 1) {
+      buf[n++] = c;
+    }
+  }
+}
+
+
+// the page itself lives in shot_page.h (kept out of the .ino so the IDE's
+// prototype scanner doesn't mistake its JavaScript for C++ functions)
+
+// ----- web settings: everything on the SETUP screen -----
+uint32_t webNetRestartAt = 0;      // deferred so the HTTP reply goes out first
+uint32_t webResetAt = 0;
+bool webRoutes = false;
+
+bool webAuth() {
+  if (!strlen(WEB_PASSWORD)) return true;
+  if (web.authenticate("admin", WEB_PASSWORD)) return true;
+  web.requestAuthentication();
+  return false;
+}
+
+String jsonEsc(const String& v) {
+  String o;
+  for (unsigned i = 0; i < v.length(); i++) {
+    char c = v.charAt(i);
+    if (c == '"' || c == '\\') { o += '\\'; o += c; }
+    else if ((uint8_t)c >= 0x20) o += c;
+  }
+  return o;
+}
+
+void redrawCurrentScreen() {
+  switch (screen) {
+    case SCR_SETUP:   showSetup(); break;
+    case SCR_DECODES: showDecodes(); break;
+    case SCR_MACROS:  showMacros(); break;
+    default:          showMain(); break;
+  }
+}
+
+void handleGetSettings() {
+  if (!webAuth()) return;
+  String j = "{\"ssid\":\"";
+  j += jsonEsc(S.ssid);
+  j += "\",\"pass_set\":";
+  j += S.pass.length() ? "true" : "false";
+  j += ",\"host\":\"";
+  j += jsonEsc(S.host);
+  j += "\",\"rot\":";
+  j += String(S.rot);
+  j += ",\"invert\":";
+  j += S.invert ? "true" : "false";
+  j += ",\"cal\":";
+  j += S.calValid ? "true" : "false";
+  j += ",\"wf\":";
+  j += S.wf ? "true" : "false";
+  j += ",\"span\":";
+  j += String(SPANS[S.spanIdx]);
+  j += ",\"iqinv\":";
+  j += S.inv ? "true" : "false";
+  j += ",\"ftm\":[";
+  for (int i = 0; i < 4; i++) {
+    if (i) j += ",";
+    j += "\"";
+    j += jsonEsc(S.ftm[i]);
+    j += "\"";
+  }
+  j += "]";
+  j += ",\"ip\":\"";
+  j += WiFi.localIP().toString();
+  j += "\",\"version\":\"";
+  j += FW_VERSION;
+  j += "\",\"board\":\"";
+  j += BOARD_NAME;
+  j += "\"}";
+  web.sendHeader("Cache-Control", "no-store");
+  web.send(200, "application/json", j);
+}
+
+void handlePostSettings() {
+  if (!webAuth()) return;
+  bool net = false, rot = false;
+  if (web.hasArg("ssid")) {
+    String v = web.arg("ssid");
+    v.trim();
+    if (v.length() && v != S.ssid) { S.ssid = v; net = true; }
+  }
+  if (web.arg("open") == "1") {
+    if (S.pass.length()) { S.pass = ""; net = true; }
+  } else if (web.hasArg("pass") && web.arg("pass").length() && web.arg("pass") != S.pass) {
+    S.pass = web.arg("pass");
+    net = true;
+  }
+  if (web.hasArg("host")) {
+    String v = web.arg("host");
+    v.trim();
+    if (v.length() && v != S.host) { S.host = v; net = true; }
+  }
+  if (web.hasArg("rot")) {
+    int r = web.arg("rot").toInt();
+    if (r >= 0 && r <= 3 && r != S.rot) { S.rot = r; rot = true; }
+  }
+  if (web.hasArg("invert")) {
+    bool v = web.arg("invert") == "1";
+    if (v != S.invert) { S.invert = v; tft.invertDisplay(S.invert); }
+  }
+  if (web.hasArg("wf")) {
+    bool v = web.arg("wf") == "1";
+    if (v != S.wf) { S.wf = v; updateIqWanted(); dScope = true; }
+  }
+  if (web.hasArg("span")) {
+    long v = web.arg("span").toInt();
+    for (int k = 0; k < NSPANS; k++) if ((long)SPANS[k] == v && k != S.spanIdx) { S.spanIdx = k; wfStatsInit = false; }
+  }
+  if (web.hasArg("iqinv")) S.inv = web.arg("iqinv") == "1";
+  for (int i = 0; i < 4; i++) {
+    char k[6];
+    snprintf(k, sizeof k, "ftm%d", i + 1);
+    if (web.hasArg(k)) { String v = web.arg(k); v.trim(); S.ftm[i] = v; }
+  }
+  if (screen == SCR_MACROS) macroDirty = true;
+  saveSettings();
+  if (rot) { applyRotation(); redrawCurrentScreen(); }
+  else if (screen == SCR_SETUP) showSetup();
+  String j = "{\"ok\":true,\"reconnect\":";
+  j += net ? "true" : "false";
+  j += "}";
+  web.send(200, "application/json", j);
+  if (net) webNetRestartAt = millis() + 800;
+}
+
+void handleScan() {
+  if (!webAuth()) return;
+  int n = WiFi.scanNetworks();
+  String j = "[";
+  int shown = 0;
+  for (int i = 0; i < n && shown < 20; i++) {
+    String ss = WiFi.SSID(i);
+    if (!ss.length()) continue;
+    if (shown++) j += ",";
+    j += "{\"ssid\":\"";
+    j += jsonEsc(ss);
+    j += "\",\"rssi\":";
+    j += String(WiFi.RSSI(i));
+    j += ",\"open\":";
+    j += WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "true" : "false";
+    j += "}";
+  }
+  j += "]";
+  WiFi.scanDelete();
+  web.send(200, "application/json", j);
+}
+
+void handleCalibrate() {
+  if (!webAuth()) return;
+  startCalibration();
+  web.send(200, "application/json", "{\"ok\":true}");
+}
+
+void resetAllSettings() {
+  prefs.begin("jesdr", false);
+  prefs.clear();
+  prefs.end();
+  ESP.restart();
+}
+
+void handleReset() {
+  if (!webAuth()) return;
+  if (web.arg("confirm") != "yes") { web.send(400, "application/json", "{\"ok\":false}"); return; }
+  web.send(200, "application/json", "{\"ok\":true}");
+  webResetAt = millis() + 500;
+}
+
+void handleShotPage() {
+  if (!webAuth()) return;
+  web.send_P(200, "text/html", SHOT_PAGE);
+}
+
+void handleShotBmp() {
+  if (!webAuth()) return;
+  const int W = L.W, H = L.H;
+  const uint32_t rowBytes = W * 3;                     // 960 or 720: already a multiple of 4
+  const uint32_t size = 54 + rowBytes * H;
+  uint8_t h[54] = {0};
+  h[0] = 'B'; h[1] = 'M';
+  memcpy(h + 2, &size, 4);
+  h[10] = 54; h[14] = 40;
+  int32_t w32 = W, h32 = H;                            // positive height = bottom-up rows
+  memcpy(h + 18, &w32, 4);
+  memcpy(h + 22, &h32, 4);
+  h[26] = 1; h[28] = 24;
+  uint32_t img = rowBytes * H;
+  memcpy(h + 34, &img, 4);
+  web.sendHeader("Cache-Control", "no-store");
+  web.setContentLength(size);
+  web.send(200, "image/bmp", "");
+  web.sendContent((const char*)h, 54);
+  for (int y = H - 1; y >= 0; y--) {
+    tft.readRectRGB(0, y, W, 1, shotRgb);
+    for (int x = 0; x < W; x++) { uint8_t t = shotRgb[x * 3]; shotRgb[x * 3] = shotRgb[x * 3 + 2]; shotRgb[x * 3 + 2] = t; }  // RGB -> BGR
+    web.sendContent((const char*)shotRgb, rowBytes);
+  }
+}
+
+void pollWeb() {
+  if (!SCREEN_WEB || DEMO_MODE) return;
+  if (webResetAt && (int32_t)(millis() - webResetAt) >= 0) resetAllSettings();
+  if (webNetRestartAt && (int32_t)(millis() - webNetRestartAt) >= 0) { webNetRestartAt = 0; startNetwork(); }
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!webRoutes) {
+    web.on("/", handleShotPage);
+    web.on("/screen.bmp", handleShotBmp);
+    web.on("/api/settings", HTTP_GET, handleGetSettings);
+    web.on("/api/settings", HTTP_POST, handlePostSettings);
+    web.on("/api/scan", handleScan);
+    web.on("/api/calibrate", HTTP_POST, handleCalibrate);
+    web.on("/api/reset", HTTP_POST, handleReset);
+    webRoutes = true;
+  }
+  if (!webStarted) { web.begin(); webStarted = true; }
+  web.handleClient();
+}
+
+void splash(const char* line) {
+  tft.fillScreen(C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_ACCENT, C_BG);
+  tft.setFreeFont(&FreeSansBold18pt7b);
+  tft.drawString("jeSDR", L.W / 2, L.H / 2 - 24);
+  tft.setTextFont(1);
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString("companion display", L.W / 2, L.H / 2 + 4, 2);
+  tft.drawString(String(BOARD_NAME) + "  v" + FW_VERSION, L.W / 2, L.H / 2 + 20, 1);
+  tft.setTextColor(C_TEXT, C_BG);
+  tft.drawString(line, L.W / 2, L.H / 2 + 40, 2);
+}
+
+void setup() {
+  Serial.begin(SERIAL_BAUD);
+  pinMode(LED_R, OUTPUT); pinMode(LED_G, OUTPUT); pinMode(LED_B, OUTPUT);
+  setLed(false, false, true);
+
+  loadSettings();
+
+  tft.init();
+  touchSPI.begin(XPT2046_CLK, XPT2046_MISO, XPT2046_MOSI, XPT2046_CS);
+  ts.begin(touchSPI);
+  ts.setRotation(1);                                // raw coords; rotation handled in readTouch()
+
+  applyRotation();
+  tft.invertDisplay(S.invert);
+  initMacroDefaults();
+  for (int i = 0; i < NBANDS; i++) bandMem[i] = BANDS[i].def;
+  for (int i = 0; i < HIST; i++) { hist[i] = DB_MIN; histTx[i] = false; }
+  for (int i = 0; i < C_COUNT; i++) CTL[i].isFloat = CTL[i].maxV <= 1.0f;
+  if (DEMO_MODE) { demoControls(); strcpy(myCall, "N0CALL"); strcpy(myGrid, "EM15"); }
+  for (int i = 0; i < FFT_N; i++) win[i] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * i / (FFT_N - 1)));
+
+  // escape hatch during the splash:
+  //   tap         -> landscape + open SETUP
+  //   hold 3 s    -> touch calibration
+  splash("tap: reset rotation   hold: calibrate");
+  bool rescue = false, calibrate = false;
+  uint32_t t0 = millis();
+  while (millis() - t0 < 1800) { if (ts.touched()) { rescue = true; break; } delay(20); }
+  if (rescue) {
+    S.rot = 1;
+    saveSettings();
+    applyRotation();
+    uint32_t held = millis();
+    while (ts.touched()) {
+      if (!calibrate && millis() - held > 3000) { calibrate = true; splash("release to start calibration"); }
+      delay(20);
+    }
+    delay(150);
+  }
+
+  if (!DEMO_MODE) {
+    splash(wifiConfigured() ? ("Connecting to " + S.ssid).c_str() : "Wi-Fi not set up");
+    startNetwork();
+    xTaskCreatePinnedToCore(tciTask, "tci", 6144, nullptr, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(consoleTask, "console", 4096, nullptr, 1, nullptr, 0);
+    uint32_t t1 = millis();
+    while (wifiConfigured() && WiFi.status() != WL_CONNECTED && millis() - t1 < 8000) delay(100);
+  }
+
+  if (calibrate) startCalibration();
+  else if (rescue || (!DEMO_MODE && !wifiConfigured())) showSetup();
+  else showMain();
+}
+
+void loop() {
+  handleTouch();
+  pollSerialCmd();
+  pollWeb();
+
+  if (screen == SCR_MAIN || screen == SCR_MACROS || screen == SCR_DECODES) pollRig();
+
+  // waterfall lines
+  if (DEMO_MODE) {
+    static uint32_t lastDemo = 0;
+    if (S.wf && millis() - lastDemo >= WF_LINE_MS) { lastDemo = millis(); demoRow(); }
+    demoCw();
+  } else if (fftPending) {
+    fftToRow();
+  }
+
+  bool wm = wfMode();
+  if (screen == SCR_MAIN && wm != lastWfMode) { dScope = true; dSub = true; }
+
+  if (panelCtl >= 0 && millis() - panelTouched > 8000) closePanel();
+  static int lastFam = -1;
+  if (modeFamily() != lastFam) { lastFam = modeFamily(); pageIdx = 0; closePanel(); dCtl = true; }
+
+  // decoders
+  if (DEMO_MODE) demoDecodes(); else pollUdp();
+  static uint32_t lastDecDraw = 0;
+  if (screen == SCR_DECODES && ft8Dirty && millis() - lastDecDraw > 300) {
+    lastDecDraw = millis();
+    drawDecodes();
+    ft8Dirty = false;
+  }
+  static uint32_t lastCwCount = 0;
+  if (cwOn && cwOutCount != lastCwCount && screen == SCR_MAIN && panelCtl < 0) {
+    lastCwCount = cwOutCount;
+    if (!wfMode()) dScope = true;               // the waterfall redraws the strip by itself
+  }
+  static bool lastTci = false;
+  if (tciUp != lastTci) { lastTci = tciUp; dCtl = true; }
+  if (jmodeChanged) {
+    jmodeChanged = false;
+    dHeader = dSub = dCtl = true;
+    if (screen == SCR_DECODES) ft8Dirty = true;
+    if (screen == SCR_MACROS) macroDirty = true;
+  }
+  if (screen == SCR_MACROS) {
+    if (macroDirty) drawMacros();
+    else if (rig.ptt != lastMacroPtt) { lastMacroPtt = rig.ptt; drawMacroTitle(); }
+  }
+  if (ctlTciDirty) { ctlTciDirty = false; dCtl = dSub = true; if (panelCtl >= 0) dPanel = true; }
+
+  static uint32_t lastSec = 0;
+  if (millis() - lastSec > 1000) {
+    lastSec = millis();
+    if (screen == SCR_MAIN) { dSub = true; if (cwOn) dCtl = true; }
+    if (screen == SCR_SETUP) { drawSetupStatus(); if (resetArmedAt && millis() - resetArmedAt > 4000) { resetArmedAt = 0; drawSetupRow(R_RESET); } }
+    if (!DEMO_MODE && !ntpStarted && WiFi.status() == WL_CONNECTED) { configTzTime(LOCAL_TZ, NTP_SERVER); ntpStarted = true; }
+    updateLed();
+  }
+
+  if (screen == SCR_MAIN) {
+    redrawMain();
+    lastWfMode = wm;
+  }
+}

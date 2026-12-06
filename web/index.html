@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>jeSDR Companion Display - Web Flasher</title>
+<meta name="description" content="Install the jeSDR Companion Display firmware on a 2.8 inch ESP32 touch display straight from your browser.">
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  :root { --bg:#0b0f14; --panel:#161d26; --edge:#2c3846; --text:#e6edf3; --dim:#7d8a99; --accent:#4fc3f7; --green:#3fb950; --amber:#f0b429; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 32px 0 12px; color: var(--accent); }
+  p { margin: 8px 0; }
+  a { color: var(--accent); }
+  .sub { color: var(--dim); margin-bottom: 24px; }
+  .card { background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; padding: 20px; }
+  .boards { display: grid; gap: 10px; margin: 4px 0 18px; }
+  .board { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--edge); border-radius: 10px; cursor: pointer; }
+  .board:hover { border-color: var(--dim); }
+  .board input { margin-top: 4px; accent-color: var(--accent); }
+  .board.sel { border-color: var(--accent); background: #10202c; }
+  .board b { display: block; }
+  .board span { color: var(--dim); font-size: 13px; }
+  .install { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  esp-web-install-button button[slot="activate"] { background: var(--accent); color: var(--bg); border: 0; border-radius: 8px; padding: 11px 22px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  .version { color: var(--dim); font-size: 13px; }
+  .warn { color: var(--amber); }
+  ol { padding-left: 20px; margin: 8px 0; }
+  li { margin: 6px 0; }
+  code { background: var(--bg); border: 1px solid var(--edge); border-radius: 4px; padding: 1px 5px; font-size: 13px; }
+  footer { margin-top: 40px; color: var(--dim); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>jeSDR Companion Display</h1>
+  <p class="sub">A touchscreen dashboard for the sBitx running jeSDR: frequency, S-meter, waterfall, operator controls,
+    FT8 decodes, a CW decoder and macros, on a 2.8" ESP32 display.</p>
+
+  <div class="card">
+    <h2 style="margin-top:0">1. Choose your board</h2>
+    <div class="boards" id="boards"></div>
+
+    <h2>2. Connect and install</h2>
+    <p>Plug the display into this computer with a USB data cable, then press the button and pick its serial port.</p>
+    <div class="install">
+      <esp-web-install-button id="installer" manifest="firmware/manifest-esp32-32e.json">
+        <button slot="activate">Install firmware</button>
+        <span slot="unsupported" class="warn">This browser can't flash devices. Use Chrome or Edge on a desktop computer.</span>
+        <span slot="not-allowed" class="warn">Flashing needs a secure (https) page.</span>
+      </esp-web-install-button>
+      <span class="version" id="version">loading version...</span>
+    </div>
+  </div>
+
+  <h2>Before you start</h2>
+  <ol>
+    <li>Use <b>Chrome</b> or <b>Edge</b> on Windows, macOS, Linux or ChromeOS. Phones and Safari can't flash.</li>
+    <li>No port listed? Install the <b>CH340</b> USB driver, try another cable (some only charge), then reconnect.</li>
+    <li>If connecting fails, hold the board's <b>BOOT</b> button while you press Install, and let go once flashing starts.</li>
+    <li>Not sure which board you have? Look at the USB ports and the module: <b>one micro-USB</b> is the classic
+      ESP32-2432S028R, <b>micro-USB + USB-C</b> is the two-port version, and <b>ESP32-32E</b> is printed on that module.
+      If a two-port board shows a garbled or blank picture, flash the ST7789 option instead.</li>
+  </ol>
+
+  <h2>After installing</h2>
+  <ol>
+    <li>The display starts in <b>SETUP</b>. Tap <b>Wi-Fi network</b>, pick your network and type the password.</li>
+    <li>Set <b>Radio IP</b> to the address of your sBitx running jeSDR.</li>
+    <li>If taps land in the wrong place, use <b>Calibrate touch</b>. If colors look wrong, use <b>Invert colors</b>.</li>
+    <li>From then on, the display's own web page at <code>http://&lt;display-ip&gt;/</code> has screenshots and every setting.</li>
+  </ol>
+  <p>Choosing <b>Erase device</b> when asked clears saved settings (Wi-Fi, radio IP, calibration, FT macros).
+    For an update, leave it off to keep them.</p>
+
+  <footer>
+    Source, manual and releases: <a href="https://github.com/drexjj/jeSDR-Companion-Display-CYD">github.com/drexjj/jeSDR-Companion-Display-CYD</a><br>
+    Flashing uses <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>.
+  </footer>
+</main>
+
+<script>
+  const BOARDS = [
+    { env: "esp32-32e",      name: "2.8\" ESP32-32E module",                 note: "E32R28T, ILI9341, \"ESP32-32E\" printed on the module" },
+    { env: "cyd",            name: "ESP32-2432S028R (CYD), one USB port",    note: "Classic Cheap Yellow Display with a micro-USB port" },
+    { env: "cyd2usb",        name: "ESP32-2432S028R, two USB ports",          note: "Micro-USB + USB-C, ILI9341 panel (most two-port boards)" },
+    { env: "cyd2usb-st7789", name: "ESP32-2432S028R, two USB ports, ST7789",  note: "Use if the two-port build shows a garbled or blank picture" },
+  ];
+  const list = document.getElementById("boards");
+  const installer = document.getElementById("installer");
+  function select(env) {
+    installer.setAttribute("manifest", "firmware/manifest-" + env + ".json");
+    document.querySelectorAll(".board").forEach(el => el.classList.toggle("sel", el.dataset.env === env));
+  }
+  BOARDS.forEach((b, i) => {
+    const el = document.createElement("label");
+    el.className = "board";
+    el.dataset.env = b.env;
+    el.innerHTML = '<input type="radio" name="board"' + (i ? "" : " checked") + '><div><b></b><span></span></div>';
+    el.querySelector("b").textContent = b.name;
+    el.querySelector("span").textContent = b.note;
+    el.querySelector("input").addEventListener("change", () => select(b.env));
+    list.appendChild(el);
+  });
+  select(BOARDS[0].env);
+  fetch("firmware/version.json", { cache: "no-store" })
+    .then(r => r.json())
+    .then(v => { document.getElementById("version").textContent = "Firmware " + v.version + " - built " + v.built; })
+    .catch(() => { document.getElementById("version").textContent = "Firmware not built yet"; });
+</script>
+</body>
+</html>

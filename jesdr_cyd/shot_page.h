@@ -1,0 +1,129 @@
+// Web page served at http://<display-ip>/ : screenshot on request + all SETUP options.
+// Kept in a header: the .ino prototype scanner would otherwise read the
+// JavaScript functions below as C++ declarations.
+#pragma once
+#include <pgmspace.h>
+
+const char SHOT_PAGE[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>jeSDR display</title>
+<style>
+body{background:#0b0f14;color:#e6edf3;font:14px system-ui,sans-serif;margin:0;padding:16px}
+main{max-width:720px;margin:0 auto}
+h2{font-size:16px;margin:24px 0 10px;color:#4fc3f7}
+.card{background:#161d26;border:1px solid #2c3846;border-radius:10px;padding:14px}
+#shot{text-align:center}
+#s{image-rendering:pixelated;border:1px solid #2c3846;max-width:100%;display:none;margin:0 auto 10px}
+#ph{color:#7d8a99;padding:40px 0}
+button{padding:7px 16px;background:#0b0f14;color:#4fc3f7;border:1px solid #4fc3f7;border-radius:6px;font-size:14px;cursor:pointer;margin:4px 4px 0 0}
+button:disabled{opacity:.4;cursor:default}
+button.danger{color:#f85149;border-color:#f85149}
+label{display:grid;grid-template-columns:150px 1fr;align-items:center;gap:10px;margin:8px 0}
+input,select{background:#0b0f14;color:#e6edf3;border:1px solid #2c3846;border-radius:6px;padding:6px 8px;font-size:14px;width:100%;box-sizing:border-box}
+input[type=checkbox]{width:auto;justify-self:start}
+.row{display:flex;gap:6px}
+.hint{color:#7d8a99;font-size:12px}
+#msg{min-height:18px;margin-top:10px;color:#3fb950}
+#msg.err{color:#f85149}
+</style></head><body><main>
+<h1 style="font-size:18px;margin:0">jeSDR display <span id=board class=hint></span></h1>
+
+<h2>Screen</h2>
+<div class="card" id=shot>
+  <img id=s alt="screen"><div id=ph>Press <b>Get screen</b> to capture what the display shows right now.</div>
+  <button id=get onclick="getShot()">Get screen</button>
+  <button id=png onclick="savePng()" disabled>Save PNG</button>
+  <div class=hint id=when></div>
+</div>
+
+<h2>Settings</h2>
+<div class=card>
+  <label>Wi-Fi network<span class=row><input id=ssid autocomplete=off><button onclick="scan()" id=scanb>Scan</button></span></label>
+  <label id=netsl style="display:none">Networks found<select id=nets onchange="pickNet()"></select></label>
+  <label>Wi-Fi password<input id=pass type=password placeholder="leave empty to keep the current one" autocomplete=new-password></label>
+  <label>Open network<input id=open type=checkbox></label>
+  <label>Radio IP<input id=host placeholder="192.168.1.50"></label>
+  <label>Rotation<select id=rot>
+    <option value=1>Landscape</option><option value=3>Landscape flip</option>
+    <option value=0>Portrait</option><option value=2>Portrait flip</option></select></label>
+  <label>Invert colors<input id=invert type=checkbox></label>
+  <label>Waterfall<input id=wf type=checkbox></label>
+  <label>Span<select id=span>
+    <option value=48000>48 kHz</option><option value=24000>24 kHz</option>
+    <option value=12000>12 kHz</option><option value=6000>6 kHz</option></select></label>
+  <label>Flip IQ<input id=iqinv type=checkbox></label>
+  <h2 style="margin-top:20px">FT8 / FT4 / FT2 macros</h2>
+  <div class=hint>Written as <b>LABEL|text</b>, e.g. <b>TNX|TNX 73 GL</b>. {MYCALL} and {MYGRID} are filled in from jeSDR.
+  Sent as FT free text, which carries at most 13 characters.</div>
+  <label>M1<input id=ftm1 maxlength=60></label>
+  <label>M2<input id=ftm2 maxlength=60></label>
+  <label>M3<input id=ftm3 maxlength=60></label>
+  <label>M4<input id=ftm4 maxlength=60></label>
+  <button onclick="saveSettings()">Save settings</button>
+  <div class=hint>Changing the Wi-Fi network, password or radio IP makes the display reconnect.</div>
+  <div id=msg></div>
+  <h2 style="margin-top:20px">Touch and reset</h2>
+  <label>Touch calibration<span id=cal class=hint></span></label>
+  <button onclick="calibrate()">Calibrate touch (on the display)</button>
+  <button class=danger onclick="resetAll()">Reset all settings</button>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const img=$('s');
+function msg(t,err){const m=$('msg');m.textContent=t;m.className=err?'err':'';}
+function getShot(){
+  $('get').disabled=true;$('get').textContent='Capturing...';
+  img.src='/screen.bmp?t='+Date.now();
+}
+img.onload=()=>{img.style.display='block';$('ph').style.display='none';
+  img.style.width=(img.naturalWidth*2)+'px';
+  $('get').disabled=false;$('get').textContent='Get screen';$('png').disabled=false;
+  $('when').textContent='captured '+new Date().toLocaleTimeString();};
+img.onerror=()=>{$('get').disabled=false;$('get').textContent='Get screen';$('when').textContent='capture failed';};
+function savePng(){const c=document.createElement('canvas');c.width=img.naturalWidth;c.height=img.naturalHeight;
+  c.getContext('2d').drawImage(img,0,0);const a=document.createElement('a');
+  a.download='jesdr-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.png';
+  a.href=c.toDataURL('image/png');a.click();}
+async function load(){
+  try{const s=await (await fetch('/api/settings')).json();
+    $('ssid').value=s.ssid;$('host').value=s.host;$('rot').value=s.rot;
+    $('invert').checked=s.invert;$('wf').checked=s.wf;$('span').value=s.span;$('iqinv').checked=s.iqinv;
+    (s.ftm||[]).forEach((m,i)=>{$('ftm'+(i+1)).value=m;});
+    $('open').checked=!s.pass_set;$('pass').placeholder=s.pass_set?'leave empty to keep the current one':'no password set';
+    $('cal').textContent=s.cal?'custom calibration saved':'default (not calibrated)';
+    $('board').textContent=s.board+' - v'+s.version+' - '+s.ip;
+  }catch(e){msg('Could not read the settings',true);}
+}
+async function scan(){
+  $('scanb').disabled=true;$('scanb').textContent='...';
+  try{const l=await (await fetch('/api/scan')).json();const sel=$('nets');sel.innerHTML='<option value="">choose...</option>';
+    l.sort((a,b)=>b.rssi-a.rssi).forEach(n=>{const o=document.createElement('option');o.value=n.ssid;
+      o.dataset.open=n.open;o.textContent=n.ssid+'  ('+n.rssi+' dBm'+(n.open?', open':'')+')';sel.appendChild(o);});
+    $('netsl').style.display='grid';
+  }catch(e){msg('Scan failed',true);}
+  $('scanb').disabled=false;$('scanb').textContent='Scan';
+}
+function pickNet(){const o=$('nets').selectedOptions[0];if(!o||!o.value)return;$('ssid').value=o.value;
+  $('open').checked=o.dataset.open==='true';$('pass').value='';$('pass').focus();}
+async function saveSettings(){
+  const f=new URLSearchParams();
+  f.set('ssid',$('ssid').value.trim());f.set('host',$('host').value.trim());
+  if($('open').checked)f.set('open','1');else if($('pass').value)f.set('pass',$('pass').value);
+  f.set('rot',$('rot').value);f.set('invert',$('invert').checked?'1':'0');f.set('wf',$('wf').checked?'1':'0');
+  f.set('span',$('span').value);f.set('iqinv',$('iqinv').checked?'1':'0');
+  for(let i=1;i<=4;i++)f.set('ftm'+i,$('ftm'+i).value.trim());
+  try{const j=await (await fetch('/api/settings',{method:'POST',body:f})).json();
+    $('pass').value='';
+    if(j.reconnect)msg('Saved. The display is reconnecting - if you changed the network, find its new address on its SETUP screen.');
+    else{msg('Saved.');load();}
+  }catch(e){msg('Saving failed',true);}
+}
+async function calibrate(){try{await fetch('/api/calibrate',{method:'POST'});
+  msg('Calibration started: press the center of each target on the display.');}catch(e){msg('Failed',true);}}
+async function resetAll(){
+  if(!confirm('Reset every setting (Wi-Fi, radio IP, rotation, calibration...) and restart the display?'))return;
+  const f=new URLSearchParams();f.set('confirm','yes');
+  try{await fetch('/api/reset',{method:'POST',body:f});msg('Settings cleared. The display is restarting and will open SETUP.');}catch(e){msg('Failed',true);}
+}
+load();
+</script></body></html>)HTML";

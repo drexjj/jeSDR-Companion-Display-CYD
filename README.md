@@ -1,1 +1,341 @@
-"# jeSDR-Companion-Display-CYD" 
+# jeSDR Companion Display (CYD)
+
+[![Build firmware and web flasher](https://github.com/drexjj/jeSDR-Companion-Display-CYD/actions/workflows/build.yml/badge.svg)](https://github.com/drexjj/jeSDR-Companion-Display-CYD/actions/workflows/build.yml)
+
+**Install from your browser: [drexjj.github.io/jeSDR-Companion-Display-CYD](https://drexjj.github.io/jeSDR-Companion-Display-CYD/)**
+(Chrome or Edge on a desktop computer, display connected by USB.)
+
+A touchscreen version of jeSDR's main screen for the sBitx. It connects to the radio over Wi-Fi,
+and you don't install anything on the radio.
+
+## Supported boards
+| Board | How to tell | PlatformIO env | Arduino IDE |
+|---|---|---|---|
+| 2.8" ESP32-32E module (E32R28T) | "ESP32-32E" printed on the module | `esp32-32e` (default) | `BOARD_ESP32_32E` + `User_Setup.h` |
+| ESP32-2432S028R "Cheap Yellow Display" | one micro-USB port | `cyd` | `BOARD_CYD` + `User_Setup.h` |
+| ESP32-2432S028R, two-port version | micro-USB **and** USB-C | `cyd2usb` | `BOARD_CYD2USB` + `User_Setup.h` |
+| same, if the picture is garbled or blank | (some two-port boards use an ST7789 panel) | `cyd2usb-st7789` | `BOARD_CYD2USB` + `User_Setup_ST7789.h` |
+
+All of these boards use the same display and touch pins. The differences are the display controller,
+whether the colors need inverting (two-port boards ship with inversion on), and the red LED pin
+(GPIO 4 on the CYD boards, GPIO 22 on the ESP32-32E). If colors look wrong, change
+**SETUP > Invert colors**. That works on any board, with no rebuild.
+
+| jeSDR interface | Port | Used for |
+|---|---|---|
+| Hamlib rigctld | TCP 4532 | frequency, mode, filter, S-meter, power, SWR, TX state; tuning, band and mode changes |
+| TCI (WebSocket) | TCP 50001 | IQ samples for the waterfall and the CW decoder; RIT, XIT, notch |
+| jeSDR console | TCP 8081 | jeSDR's own modes (FT8, FT4, FT2, RTTY, PSK...), registering for the decode feed |
+| WSJT-X UDP (from jeSDR) | UDP 2237 | FT8 / FT4 / FT2 decodes shown in the decode list |
+
+## Main screen
+```
+┌───────┬────────┬──────────────────────────────┐
+│ BAND  │  MODE  │            7.074.000         │  tap a digit = tuning step
+├───────┴────────┴──────────────────────────────┤
+│● IQ [STEP 1k][SPLIT][RIT-120][NR]  09:32 15:32z│  status badges
+│ ▮▮▮▮▮▮▮▮▮▮▮▮▮░░░░░░░░░             S7 -85 dBm  │
+├────────────────────────────────────────────────┤
+│ spectrum + waterfall (tap to tune)             │  adjust panel opens here
+├───────┬───────┬───────┬───────┬────────────────┤
+│ VOL   │IF GAIN│ AGC   │FILTER │ PAGE  RX ●○○○  │  operator controls (paged)
+│ 60%   │ 60    │ MED   │ 2.7k  │                │
+├───────┼───────┼───────┼───────┼────────────────┤
+│ TUNE ◄│ FREQ  │ TUNE ►│ LOCK  │ SETUP          │  navigation
+└───────┴───────┴───────┴───────┴────────────────┘
+```
+- **BAND**: opens a band sheet (80–10 m). Each band shows the last frequency you used there.
+- **MODE**: opens a mode sheet with all of jeSDR's modes: USB, LSB, CW, CWR, AM, FM, DIGI, FT8, FT4,
+  FT2, RTTY, PSK, JTTY, RADE and JS8. The modes from FT8 on exist only in jeSDR. They're switched through
+  jeSDR's console (port 8081) and are grayed out if the console can't be reached. The MODE button
+  shows jeSDR's real mode, e.g. FT8 rather than the USB that Hamlib reports.
+- **Frequency**: tap a digit to make it the tuning step. The digit is underlined, and the STEP badge shows the size.
+- **TUNE ◄ / ►**: tap to move one step, or hold to keep tuning.
+- **FREQ**: opens a keypad for direct entry. Type the number and finish with **MHz** or **kHz**,
+  e.g. `14.074` MHz or `7074` kHz. The range is 0.1–60 MHz. ESC cancels.
+- **Status line**: link state plus badges for STEP, SPLIT, RIT/XIT offset, NR, NB, ANF, AGC and LOCK.
+- **Waterfall**: a live spectrum and waterfall from jeSDR's TCI IQ stream. Tap a signal to tune to it.
+- **RGB LED**: blue = no link, green = linked, red = the radio is transmitting.
+
+### Operator controls
+Tap **PAGE** to move between pages of four controls. In CW and CWR, a CW page replaces VFO
+and comes second.
+
+| Page | Controls |
+|---|---|
+| Mode | Pages |
+|---|---|
+| Voice (USB/LSB/AM/FM) | RX: VOL · IF GAIN · AGC · FILTER, DSP: NR · NB · NOTCH · SQL, TX: **MACRO** · DRIVE · MIC · COMP, VFO: SPLIT · RIT · XIT · MON |
+| CW / CWR | RX: **MACRO** · VOL · IF GAIN · FILTER, CW: CW DEC · WPM · RIT · MON, DSP: NR · NB · NOTCH · AGC, TX: DRIVE · COMP · XIT · SPLIT |
+| Digital (FT8, RTTY, PSK...) | RX: FT8 · **MACRO** · VOL · IF GAIN, DSP, TX, VFO: SPLIT · RIT · XIT · AGC |
+
+What a tap does depends on the control:
+- **MACRO**: opens the full-screen macros for the current mode (see Macros below).
+- **FT8**: opens the decode list. The tile shows the number of decodes and turns green when new ones arrive.
+- **CW DEC**: turns the CW decoder on or off. While it is on, the tile shows the decoded speed.
+- **On/off controls** (NR, NB, NOTCH, COMP, MON, SPLIT): a tap toggles them. The tile turns green
+  (or amber for SPLIT) when on.
+- **Cycling controls**: AGC steps through FAST → MED → SLOW → OFF. FILTER steps through bandwidth
+  presets for the current mode.
+- **Levels** (VOL, IF GAIN, SQL, DRIVE, MIC, WPM). IF GAIN is read and set through jeSDR's console (`IF`, 0-100), the others through Hamlib: a tap opens an adjust panel over the waterfall.
+  Use − / + (hold to repeat), or tap or drag the bar.
+- **RIT / XIT**: the panel adjusts the offset in 10 Hz steps (±2 kHz). It also has ON/OFF and CLR.
+- The panel closes with X, by tapping the tile again, or after 8 seconds untouched.
+
+**How the controls reach jeSDR.** Most go through Hamlib rigctld. On connect, the display asks jeSDR
+for its supported controls (`L ?` / `U ?`), and anything jeSDR doesn't offer shows **n/a**.
+RIT, XIT, NOTCH and split status go through TCI, which stays connected even with the waterfall turned off.
+The display reads values back from the radio, so changes made on the radio's own screen show up here.
+
+## Macros (transmit)
+**Macros transmit.** Everything else on the display only changes settings or reads the radio. The
+macros screen, and **ANSWER** in the FT8 decode list, key the radio through jeSDR. **STOP** (red, top
+right) is always on screen. It sends the mode's stop command followed by `rx`. jeSDR's own transmit
+timeout still applies.
+
+Tap the **MACRO** tile. The screen fills with the macros for the current mode:
+
+| Mode | Buttons | Sent to jeSDR as |
+|---|---|---|
+| CW, CWR | your CW macros CWM1–8 (CQ, ANS, RPT, TU, QRZ, AGN, GRID, MYCALL by default) | `cwtext <text>`, at the keyer speed |
+| RTTY, PSK, JTTY | your RTTY/PSK macros RTM1–8 (CQ, ANS, RPT, TU, QRZ, AGN, TEST, EXCH) | `rtty send` / `psk send` / `jtty send <text>` |
+| FT8, FT4, FT2 | CQ, HALT, HUNT on/off, DECODES, plus four editable macros M1–M4 | `ft8 cq`, `ft8 halt`, `ft8 hunt on/off`; M1–M4 as `ft8 text <text>` |
+| USB, LSB, AM, FM | voice keyer messages 1–8 | `vk play N` |
+| JS8 | TYPE only | `js8 send <text>` |
+
+**Where the macros come from:** the display reads your macro texts from the radio each time you open
+the screen, so edits made in jeSDR show up here. Until it has read them, it shows built-in defaults.
+
+**CALL and RST:** in CW and the text modes, the **CALL** and **RST** fields at the top fill in `{CALL}`
+and `{RST}`. `{MYCALL}` and `{MYGRID}` come from jeSDR's station settings. A macro whose variable is
+empty isn't sent, and the status line says which variable is missing.
+
+**FT macros M1–M4:** these fill the bottom row in FT8, FT4 and FT2, and send their text as FT free text.
+- **Format:** each macro is written as `LABEL|text`, e.g. `TNX|TNX 73 GL`. `{MYCALL}` and `{MYGRID}` are
+  filled in from jeSDR.
+- **Defaults:** TNX 73 GL, QRZ {MYCALL}, QRT 73 and TEST {MYCALL}.
+- **Length:** FT free text carries at most 13 characters.
+- **Editing on the display:** tap **EDIT** (bottom left, where TYPE is in other modes), tap a macro and change
+  it on the keyboard, then tap **DONE**.
+- **Editing on the web page:** the same four macros are in the settings section.
+- **Storage:** macros are saved on the display and survive restarts.
+
+**Bottom row:**
+- **TYPE** sends free text in CW, RTTY, PSK, JTTY or JS8. In FT modes, the same button is **EDIT**.
+- The status line shows what was sent last.
+
+**FT8 decode list:** tap a decode to select it. The buttons at the bottom change to **ANSWER**, **HALT** and
+**CANCEL**. ANSWER makes jeSDR call that station, in the same way clicking a decode in GridTracker does.
+
+## Decoders
+
+### FT8 / FT4 / FT2: decode list
+jeSDR decodes FT8, FT4 and FT2 on the radio, but only while the radio is in that mode. The display
+shows those decodes. It doesn't decode them itself.
+
+1. Tap the **FT8** tile to open the decode list.
+2. Tap **FT8**, **FT4** or **FT2** along the bottom of the list. This puts the radio in that mode through
+   jeSDR's console. You can also choose the mode from the MODE sheet.
+3. Decodes appear at the end of each period (15 s for FT8, 7.5 s for FT4).
+
+**Decode feed:** jeSDR sends decodes to the addresses in its `WSJTX_UDP` setting. The display adds itself
+to that list the first time it reaches the console (`AUTO_WSJTX_FEED 1` in `config.h`). It only appends,
+so destinations you already use, such as GridTracker or JTAlert, stay in place. To do it by hand instead,
+set `AUTO_WSJTX_FEED 0` and add `<display-ip>:2237` under jeSDR's **More → Logging programs**. When
+the list is empty, it shows the address and whether the feed is registered.
+
+| Column | Meaning |
+|---|---|
+| time | UTC time of the period |
+| SNR | signal-to-noise, dB |
+| DT | time offset, seconds (landscape only) |
+| DF | audio offset, Hz |
+| mode | FT8 or FT4 (landscape only) |
+| message | the decoded text |
+
+- **Order:** newest decodes are at the top. Thin lines separate the periods.
+- **Colors:** CQ calls are green, and low-confidence decodes are gray.
+- **Buttons:** **Clear** empties the list, **Close** returns to the main screen.
+- **Capacity:** the list keeps the last 40 decodes.
+- **Frequency:** jeSDR's *Tune to mode frequency* option moves to the band's FT8/FT4 frequency when the
+  mode changes. With it off, set the frequency yourself, e.g. FREQ → `14.074` MHz.
+- **Clock:** FT8 and FT4 need the radio's clock right to within about a second.
+- **Multicast:** if jeSDR sends to a multicast group, set `WSJTX_MULTICAST` in `config.h`.
+- **Filter:** in jeSDR's own data modes, the FILTER tile shows n/a, because the decoder owns the filter.
+
+**About the console:** jeSDR's console accepts one connection at a time. The display opens it for a
+moment about every 2 seconds to read the mode. If you're using `telnet <radio> 8081` yourself, the
+display simply waits and tries again, and your session isn't affected.
+
+### CW: on-display decoder
+jeSDR's CW decoder has no network feed, so the display decodes CW itself from the TCI IQ stream.
+1. Switch to CW or CWR. The CW page appears second in the control row.
+2. Tap **CW DEC**.
+
+How it behaves:
+- **Text strip:** a strip along the bottom of the waterfall shows the decoded text and the measured speed.
+- **Which signal:** it follows the strongest tone in the receive passband. An amber marker on the
+  spectrum shows that tone. If the passband holds no clear signal, it searches ±1 kHz around the dial.
+- **Stays put:** it sticks with the signal it's on, and only switches when that signal fades well below a new one.
+- **Speed:** it adapts to the sender automatically, from about 8 to 50 WPM. The first character
+  or two may be wrong while it settles.
+- **Waterfall off:** the decoder still works. The IQ stream keeps running for it, and the text then
+  appears under the signal-strength view.
+
+Limits: it does best on clean, steady signals with at least ~10 dB SNR. Deep fading, heavy QRM,
+very irregular hand-sending and stations sitting on top of each other will cause errors. jeSDR's
+own decoder on the radio's screen is the better choice for difficult signals.
+
+## Screenshots
+Screenshots read the pixels back from the display itself, so you get exactly what's on the screen,
+in whatever rotation it is.
+
+Open `http://<display-ip>/` on any phone or PC on the same network. SETUP shows the display's IP address
+in its title bar.
+- **Get screen** captures what the display shows at that moment. Nothing is captured until you press it.
+- **Save PNG** downloads the capture as a PNG file.
+- `http://<display-ip>/screen.bmp` returns a single image, handy for scripts.
+
+The same page also has the **settings** (see "Web settings" below).
+
+USB serial runs at **921600** baud (`SERIAL_BAUD` in `config.h`). Set your serial monitor to match.
+PlatformIO's monitor already does.
+
+If screenshots come out black or garbled, the board can't read back from its display. This can
+happen on some two-port boards with an ST7789 panel. Live updates on the glass are unaffected.
+
+## Web settings
+Everything on the SETUP screen can also be changed from the web page at `http://<display-ip>/`:
+- **Wi-Fi:** the network (with a **Scan** button), password and "open network".
+- **Radio:** the radio's IP address.
+- **Display:** rotation and color inversion.
+- **FT macros:** M1–M4 for FT8, FT4 and FT2.
+- **Waterfall:** on/off, span and Flip IQ.
+- **Calibrate touch:** starts the calibration on the display itself; follow the targets there.
+- **Reset all settings:** asks for confirmation first.
+
+The password is never shown. Leave its box empty to keep the current one.
+
+**Network changes:** after you save a new network, password or radio IP, the display reconnects. If you
+moved it to another network, find its new address on its SETUP screen.
+
+**Password protection:** the page has no password by default, so anyone on your network can open it.
+Set `WEB_PASSWORD` in `config.h` to require a login (user `admin`). `SCREEN_WEB 0` turns the page off.
+
+## SETUP screen
+SETUP has two pages. **More** and **Back** in the title bar switch between them, and the title bar
+also shows the display's IP address once it's connected.
+
+| Page | Row | What it does |
+|---|---|---|
+| 1 | Wi-Fi network | Scans and lists nearby networks. Tap one and enter the password on the on-screen keyboard. "Other network..." is for hidden networks |
+| 1 | Password | Changes the Wi-Fi password |
+| 1 | Radio IP | The sBitx's IP address, typed on the keyboard |
+| 1 | Rotation | Landscape → Landscape flip → Portrait → Portrait flip. Takes effect immediately |
+| 1 | Calibrate touch | Four-point touch calibration, followed by a draw test |
+| 1 | Invert colors | For panels that show inverted colors |
+| 2 | Waterfall | Turns the TCI IQ stream on or off. TCI stays connected for RIT, XIT and notch |
+| 2 | Span | 48 / 24 / 12 / 6 kHz across the screen |
+| 2 | Flip IQ | Mirrors the spectrum, in case it comes out reversed |
+| 2 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
+
+Settings and calibration are saved in flash and survive power cycles and firmware updates.
+
+### Touch calibration
+Calibration works in any rotation, and it handles panels whose touch axes are mirrored or swapped.
+1. Open **SETUP > Calibrate touch**.
+2. A target appears near each of the four corners in turn. Press the center of each with a stylus
+   until the target moves on.
+3. A touch test screen follows. Draw on it, and the dots should land right under the stylus.
+   **Redo** repeats the calibration, **Done** returns to SETUP.
+
+If the readings are inconsistent, the display says so and starts over.
+
+**If touch is too far off to reach SETUP:** power up while holding a finger on the screen.
+- **Tap** during the jeSDR splash: resets the rotation to landscape and opens SETUP.
+- **Hold for 3 seconds**: the splash says "release to start calibration", and calibration starts
+  when you let go.
+
+## Install
+
+### Web flasher (no tools needed)
+Open **https://drexjj.github.io/jeSDR-Companion-Display-CYD/** in Chrome or Edge, choose your board,
+connect the display by USB and press **Install firmware**. On first boot the display opens SETUP,
+where you set Wi-Fi and the radio's IP address.
+
+### Firmware files
+Every release on the [Releases page](https://github.com/drexjj/jeSDR-Companion-Display-CYD/releases)
+has one merged image per board, `jesdr-cyd-<board>.bin`. Each one flashes at address `0x0`:
+```
+esptool.py --chip esp32 write_flash 0x0 jesdr-cyd-esp32-32e.bin
+```
+or with Espressif's browser tool at https://espressif.github.io/esptool-js/ (address `0x0`).
+
+## Build from source
+
+### PlatformIO (recommended)
+1. Open this folder in VS Code with the PlatformIO extension.
+2. Pick your board's environment in the status bar, then **Upload**:
+
+   | Environment | Board |
+   |---|---|
+   | `esp32-32e` | 2.8" ESP32-32E module (default) |
+   | `cyd` | ESP32-2432S028R, single micro-USB |
+   | `cyd2usb` | ESP32-2432S028R, micro-USB + USB-C (ILI9341) |
+   | `cyd2usb-st7789` | ESP32-2432S028R, micro-USB + USB-C (ST7789) |
+
+   You can also run `pio run -e cyd -t upload`, using your board's environment. Every build also writes
+   `.pio/build/<env>/merged.bin`, a single image for address 0x0.
+
+### Arduino IDE
+1. Install the ESP32 boards package **2.0.x**, plus the libraries **TFT_eSPI** (Bodmer) and
+   **XPT2046_Touchscreen** (Paul Stoffregen).
+2. Uncomment your board in `jesdr_cyd/config.h`.
+3. Copy the matching file from `arduino-ide/` over `libraries/TFT_eSPI/User_Setup.h`.
+4. Choose "ESP32 Dev Module" and upload.
+
+`config.h` holds first-boot defaults and advanced options. You don't need to edit it, because Wi-Fi,
+the radio's IP address and every other setting can be changed on the display or its web page.
+
+### Automatic builds and the web flasher (GitHub Actions)
+`.github/workflows/build.yml` builds all four boards on every push, and updates the web flasher on
+GitHub Pages.
+
+| What you push | What happens |
+|---|---|
+| Push to `main` | The flasher is updated with version `dev-<commit>` |
+| A tag like `v1.0.0` | The flasher shows version `1.0.0`, and a GitHub release is created with the four `.bin` files |
+| A pull request | Built only, to check it compiles |
+
+One-time setup: in the repository on GitHub, open **Settings → Pages → Build and deployment** and set
+**Source** to **GitHub Actions**.
+
+To publish a release:
+```
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+## Troubleshooting
+| Symptom | Fix |
+|---|---|
+| Colors inverted | SETUP > Invert colors |
+| Red and blue swapped | Enable `TFT_RGB_ORDER TFT_BGR` |
+| Taps land in the wrong place | SETUP > Calibrate touch, or hold the screen for 3 s at power-up |
+| Garbled or blank picture on a two-port board | Use the `cyd2usb-st7789` environment, or `User_Setup_ST7789.h` in the Arduino IDE |
+| "Waiting for jeSDR" | Check Radio IP in SETUP. Test from a PC with `telnet <radio> 4532` and type `f` |
+| FT8/FT4 grayed out in the MODE sheet | The display can't reach jeSDR's console on port 8081. Check that the console is on, and that nobody else is holding a telnet session open |
+| No FT8 decodes | Make sure the radio is in FT8 (decode list buttons), check the radio's clock, and see the feed line in the empty list |
+| "waterfall: waiting for TCI IQ" | TCI is off in jeSDR, or another TCI client is using it. Restart jeSDR after changing its settings |
+| Signals appear on the wrong side of the dial | Turn on **Flip IQ** in SETUP. jeSDR's `TCI_IQINV` setting does the same thing on the radio's side |
+| Serial monitor shows gibberish | Set it to 921600 baud |
+| Waterfall stutters | Weak Wi-Fi. A 48 kHz IQ stream is about 3 Mbit/s. Move the display closer to the access point |
+
+## Notes
+- The display transmits only from the macros screen and ANSWER in the FT8 list. There is no PTT or TUNE control.
+- The FT8 console verbs `cq`, `halt`, `hunt` and `text` are listed in jeSDR's command reference without their full syntax. If one of them does nothing, tell me what jeSDR's `help` prints for `ft8`.
+- If a control shows n/a, jeSDR didn't list it. The serial monitor prints the lists jeSDR reported at connect.
+- The waterfall centers on the receiver frequency that jeSDR reports over TCI (`dds`). If jeSDR
+  doesn't report it, the waterfall assumes the IQ is centered on the dial.
+- The TCI link uses a small built-in WebSocket client. It runs on the ESP32's second core and
+  handles the 16 KB IQ frames as a stream, so the touchscreen stays responsive.
