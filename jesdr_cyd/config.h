@@ -69,13 +69,16 @@
 
 #if defined(BOARD_CYD2USB)
   #define BOARD_NAME      "ESP32-2432S028R (2 USB)"
+  #ifndef DEFAULT_INVERT
   #define DEFAULT_INVERT  1     // these panels need color inversion; toggle in SETUP if wrong
+  #endif
 #elif defined(BOARD_CYD)
   #define BOARD_NAME      "ESP32-2432S028R"
-  #define DEFAULT_INVERT  0
 #else
   #define BOARD_NAME      "ESP32-32E 2.8in"
-  #define DEFAULT_INVERT  0
+#endif
+#ifndef DEFAULT_INVERT
+#define DEFAULT_INVERT    0     // a build can set this (the ST7789 ESP32-32E build does)
 #endif
 
 // ---- On-board RGB LED (common anode, LOW = on) ---------------------------------------

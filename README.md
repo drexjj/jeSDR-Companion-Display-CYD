@@ -12,6 +12,7 @@ and you don't install anything on the radio.
 | Board | How to tell | PlatformIO env | Arduino IDE |
 |---|---|---|---|
 | 2.8" ESP32-32E module (E32R28T) | "ESP32-32E" printed on the module | `esp32-32e` (default) | `BOARD_ESP32_32E` + `User_Setup.h` |
+| same, newer E32R28T-1 with ST7789 | garbled or blank picture with the build above | `esp32-32e-st7789` | `BOARD_ESP32_32E` + `User_Setup_ST7789.h` |
 | ESP32-2432S028R "Cheap Yellow Display" | one micro-USB port | `cyd` | `BOARD_CYD` + `User_Setup.h` |
 | ESP32-2432S028R, two-port version | micro-USB **and** USB-C | `cyd2usb` | `BOARD_CYD2USB` + `User_Setup.h` |
 | same, if the picture is garbled or blank | (some two-port boards use an ST7789 panel) | `cyd2usb-st7789` | `BOARD_CYD2USB` + `User_Setup_ST7789.h` |
@@ -280,6 +281,7 @@ or with Espressif's browser tool at https://espressif.github.io/esptool-js/ (add
    | Environment | Board |
    |---|---|
    | `esp32-32e` | 2.8" ESP32-32E module (default) |
+   | `esp32-32e-st7789` | 2.8" ESP32-32E module, newer ST7789 version (E32R28T-1) |
    | `cyd` | ESP32-2432S028R, single micro-USB |
    | `cyd2usb` | ESP32-2432S028R, micro-USB + USB-C (ILI9341) |
    | `cyd2usb-st7789` | ESP32-2432S028R, micro-USB + USB-C (ST7789) |

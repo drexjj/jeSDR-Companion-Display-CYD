@@ -3,91 +3,408 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>jeSDR Companion Display - Web Flasher</title>
-<meta name="description" content="Install the jeSDR Companion Display firmware on a 2.8 inch ESP32 touch display straight from your browser.">
+<title>jeSDR Companion Display: your sBitx on a pocket touchscreen</title>
+<meta name="description" content="Put jeSDR's waterfall, S-meter, controls, FT8 decodes, CW decoder and macros on a low-cost 2.8 inch ESP32 touchscreen next to your sBitx. Flash it from your browser in a minute.">
+<meta name="theme-color" content="#0B0F14">
+<link rel="icon" href="img/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="img/jesdr-icon-32.png">
+<link rel="apple-touch-icon" href="img/jesdr-icon-180.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="jeSDR Companion Display">
+<meta property="og:description" content="Your sBitx at a glance: jeSDR's waterfall, meters, controls and decoders on a 2.8 inch ESP32 touchscreen. Flash it from your browser.">
+<meta property="og:url" content="https://drexjj.github.io/jeSDR-Companion-Display-CYD/">
+<meta property="og:image" content="https://drexjj.github.io/jeSDR-Companion-Display-CYD/img/jesdr-social.png">
+<meta name="twitter:card" content="summary_large_image">
 <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
 <style>
-  :root { --bg:#0b0f14; --panel:#161d26; --edge:#2c3846; --text:#e6edf3; --dim:#7d8a99; --accent:#4fc3f7; --green:#3fb950; --amber:#f0b429; }
+  /* jeSDR brand colors (see the jeSDR brand kit) */
+  :root {
+    --sky:#19D0FC; --blue:#0093FD; --deep:#0052FC; --navy:#0032AD;
+    --yellow:#FDD003; --amber:#FDB906; --orange:#F86200;
+    --silver:#E8EAEF; --steel:#CED2DC;
+    --bg:#0B0F14; --bg2:#0f151d; --panel:#141c26; --edge:#243243; --text:#E6EDF3; --dim:#8a97a6;
+    --mono: ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace;
+  }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; }
-  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 60px; }
-  h1 { font-size: 26px; margin: 0 0 4px; }
-  h2 { font-size: 17px; margin: 32px 0 12px; color: var(--accent); }
-  p { margin: 8px 0; }
-  a { color: var(--accent); }
-  .sub { color: var(--dim); margin-bottom: 24px; }
-  .card { background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; padding: 20px; }
-  .boards { display: grid; gap: 10px; margin: 4px 0 18px; }
-  .board { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--edge); border-radius: 10px; cursor: pointer; }
+  html { scroll-behavior: smooth; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; }
+  a { color: var(--sky); text-decoration: none; }
+  a:hover { color: var(--yellow); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
+  section { padding: 76px 0; }
+  h2 { font-size: clamp(26px,3.4vw,36px); line-height: 1.2; margin: 0 0 12px; letter-spacing: -.01em; }
+  h3 { font-size: 18px; margin: 0 0 6px; }
+  .kicker { color: var(--amber); font: 600 13px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; margin-bottom: 14px; }
+  .lead { color: var(--steel); font-size: 18px; max-width: 680px; }
+  .grad { background: linear-gradient(92deg,var(--sky),var(--blue) 45%,var(--deep)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+  /* nav */
+  nav { position: sticky; top: 0; z-index: 20; background: rgba(11,15,20,.82); backdrop-filter: blur(10px); border-bottom: 1px solid #16202b; }
+  nav .wrap { display: flex; align-items: center; gap: 22px; height: 60px; }
+  nav .brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; }
+  nav .brand img { width: 30px; height: 30px; border-radius: 8px; }
+  nav .links { margin-left: auto; display: flex; gap: 20px; font-size: 15px; }
+  nav .links a { color: var(--steel); }
+  nav .links a:hover { color: var(--yellow); }
+  @media (max-width: 720px) { nav .links a:not(.cta) { display: none; } }
+
+  /* buttons */
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 13px 24px; border-radius: 10px; font-weight: 700; font-size: 16px; border: 2px solid transparent; cursor: pointer; transition: transform .15s, box-shadow .15s, background .15s; }
+  .btn:hover { transform: translateY(-2px); }
+  .btn.primary { background: linear-gradient(180deg,var(--yellow),var(--amber)); color: #1a1200; box-shadow: 0 8px 28px rgba(253,185,6,.25); }
+  .btn.primary:hover { box-shadow: 0 12px 36px rgba(253,185,6,.38); color: #1a1200; }
+  .btn.ghost { border-color: var(--blue); color: var(--sky); }
+  .btn.ghost:hover { background: rgba(0,147,253,.12); color: var(--sky); }
+  nav .cta { padding: 7px 14px; border-radius: 8px; background: var(--amber); color: #1a1200 !important; font-weight: 700; }
+
+  /* hero */
+  .hero { position: relative; overflow: hidden; padding: 70px 0 84px;
+    background:
+      radial-gradient(900px 480px at 78% 30%, rgba(0,147,253,.28), transparent 65%),
+      radial-gradient(700px 420px at 8% 0%, rgba(0,82,252,.22), transparent 60%),
+      radial-gradient(500px 300px at 60% 110%, rgba(253,185,6,.10), transparent 70%),
+      var(--bg); }
+  .hero::before { content: ""; position: absolute; inset: 0; opacity: .25; pointer-events: none;
+    background-image: linear-gradient(rgba(25,208,252,.08) 1px, transparent 1px), linear-gradient(90deg, rgba(25,208,252,.08) 1px, transparent 1px);
+    background-size: 44px 44px; mask-image: radial-gradient(ellipse at 70% 40%, #000 25%, transparent 75%); }
+  .hero .wrap { position: relative; display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; }
+  @media (max-width: 900px) { .hero .wrap { grid-template-columns: 1fr; } }
+  .hero .logo { width: min(340px, 80%); height: auto; display: block; margin: 0 0 6px -8px; }
+  .hero h1 { font-size: clamp(34px,5vw,56px); line-height: 1.05; margin: 6px 0 16px; letter-spacing: -.02em; }
+  .hero .lead { font-size: 19px; }
+  .hero .actions { display: flex; gap: 14px; flex-wrap: wrap; margin: 28px 0 18px; }
+  .hero .fine { color: var(--dim); font-size: 14px; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+  .chip { font: 600 12px/1 var(--mono); padding: 7px 10px; border-radius: 999px; border: 1px solid var(--edge); color: var(--steel); background: rgba(20,28,38,.7); }
+  .chip b { color: var(--sky); font-weight: 700; }
+
+  /* device frame */
+  .device { position: relative; justify-self: center; padding: 22px 22px 26px; border-radius: 22px;
+    background: linear-gradient(160deg,#f4cf3a,#e3b41c 55%,#c99a10); box-shadow: 0 30px 80px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.15) inset, 0 0 120px rgba(0,147,253,.25); transform: rotate(-1.5deg); }
+  .device::after { content: "ESP32 · 2.8\" · 320×240"; position: absolute; left: 0; right: 0; bottom: 5px; text-align: center; font: 700 10px/1 var(--mono); color: rgba(60,40,0,.55); letter-spacing: .12em; }
+  .device .glass { background: #000; padding: 10px; border-radius: 6px; box-shadow: 0 0 0 3px #1a1a1a; }
+  .device img { display: block; width: min(560px, 78vw); height: auto; image-rendering: pixelated; }
+  .hero .glow-tag { position: absolute; right: -6px; top: -14px; background: var(--orange); color: #fff; font: 800 12px/1 var(--mono); padding: 7px 10px; border-radius: 8px; transform: rotate(6deg); box-shadow: 0 6px 18px rgba(248,98,0,.4); }
+
+  /* stats */
+  .stats { border-top: 1px solid #16202b; border-bottom: 1px solid #16202b; background: var(--bg2); padding: 26px 0; }
+  .stats .wrap { display: grid; grid-template-columns: repeat(4,1fr); gap: 18px; text-align: center; }
+  @media (max-width: 720px) { .stats .wrap { grid-template-columns: repeat(2,1fr); } }
+  .stat b { display: block; font: 800 30px/1.1 var(--mono); }
+  .stat span { color: var(--dim); font-size: 14px; }
+
+  /* features */
+  .grid { display: grid; grid-template-columns: repeat(4,1fr); gap: 16px; margin-top: 34px; }
+  @media (max-width: 980px) { .grid { grid-template-columns: repeat(2,1fr); } }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+  .feat { background: linear-gradient(180deg,var(--panel),#10171f); border: 1px solid var(--edge); border-radius: 14px; padding: 20px; transition: transform .2s, border-color .2s; }
+  .feat:hover { transform: translateY(-4px); border-color: var(--blue); }
+  .feat .ico { width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center; margin-bottom: 14px;
+    background: linear-gradient(135deg,rgba(25,208,252,.2),rgba(0,82,252,.25)); border: 1px solid rgba(25,208,252,.35); }
+  .feat .ico svg { width: 22px; height: 22px; stroke: var(--sky); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .feat p { margin: 0; color: var(--steel); font-size: 14.5px; }
+
+  /* tour */
+  .tour { display: grid; grid-template-columns: 1.15fr .85fr; gap: 40px; align-items: center; margin-top: 30px; }
+  @media (max-width: 900px) { .tour { grid-template-columns: 1fr; } }
+  .shot { position: relative; border-radius: 10px; overflow: visible; }
+  .shot img { display: block; width: 100%; height: auto; image-rendering: pixelated; border-radius: 8px; border: 1px solid var(--edge); box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+  .pin { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; background: var(--amber); color: #1a1200;
+    font: 800 13px/28px var(--mono); text-align: center; box-shadow: 0 0 0 4px rgba(253,185,6,.25), 0 4px 12px rgba(0,0,0,.5); cursor: pointer; transition: transform .15s; }
+  .pin.on, .pin:hover { transform: scale(1.25); background: var(--yellow); }
+  .pin::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--amber); animation: ping 2.4s infinite; opacity: 0; }
+  @keyframes ping { 0% { transform: scale(.9); opacity: .8; } 80%,100% { transform: scale(1.8); opacity: 0; } }
+  .legend { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+  .legend li { display: grid; grid-template-columns: 30px 1fr; gap: 10px; padding: 10px 12px; border-radius: 10px; border: 1px solid transparent; cursor: default; }
+  .legend li.on { border-color: var(--amber); background: rgba(253,185,6,.06); }
+  .legend .n { width: 26px; height: 26px; border-radius: 50%; background: var(--amber); color: #1a1200; font: 800 12px/26px var(--mono); text-align: center; }
+  .legend b { display: block; }
+  .legend span { color: var(--steel); font-size: 14.5px; }
+
+  /* install */
+  .install-card { background: linear-gradient(180deg,#121b26,#0f161f); border: 1px solid var(--edge); border-radius: 18px; padding: 30px; margin-top: 30px; box-shadow: 0 0 0 1px rgba(0,147,253,.08), 0 30px 80px rgba(0,0,0,.35); }
+  .steps { display: grid; grid-template-columns: 1.2fr .8fr; gap: 30px; }
+  @media (max-width: 860px) { .steps { grid-template-columns: 1fr; } }
+  .step-h { font: 700 13px/1 var(--mono); color: var(--amber); letter-spacing: .1em; text-transform: uppercase; margin: 0 0 12px; }
+  .boards { display: grid; gap: 10px; }
+  .board { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--edge); border-radius: 10px; cursor: pointer; transition: border-color .15s, background .15s; }
   .board:hover { border-color: var(--dim); }
-  .board input { margin-top: 4px; accent-color: var(--accent); }
-  .board.sel { border-color: var(--accent); background: #10202c; }
-  .board b { display: block; }
+  .board input { margin-top: 5px; accent-color: var(--amber); }
+  .board.sel { border-color: var(--blue); background: rgba(0,147,253,.09); }
+  .board b { display: block; font-size: 15px; }
   .board span { color: var(--dim); font-size: 13px; }
-  .install { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-  esp-web-install-button button[slot="activate"] { background: var(--accent); color: var(--bg); border: 0; border-radius: 8px; padding: 11px 22px; font-size: 15px; font-weight: 600; cursor: pointer; }
-  .version { color: var(--dim); font-size: 13px; }
-  .warn { color: var(--amber); }
-  ol { padding-left: 20px; margin: 8px 0; }
-  li { margin: 6px 0; }
-  code { background: var(--bg); border: 1px solid var(--edge); border-radius: 4px; padding: 1px 5px; font-size: 13px; }
-  footer { margin-top: 40px; color: var(--dim); font-size: 13px; }
+  esp-web-install-button button[slot="activate"] { font: inherit; }
+  .version { color: var(--dim); font: 13px var(--mono); margin-top: 12px; }
+  .warn { color: var(--amber); display: block; margin-top: 10px; font-size: 14px; }
+  .tips { margin: 18px 0 0; padding-left: 18px; color: var(--steel); font-size: 14.5px; }
+  .tips li { margin: 6px 0; }
+
+  /* hardware */
+  .hw { display: grid; grid-template-columns: repeat(3,1fr); gap: 18px; margin-top: 30px; }
+  @media (max-width: 960px) { .hw { grid-template-columns: 1fr; } }
+  .hwc { background: var(--panel); border: 1px solid var(--edge); border-radius: 16px; padding: 22px; display: flex; flex-direction: column; }
+  .hwc .tag { align-self: flex-start; font: 700 11px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; padding: 6px 9px; border-radius: 6px; margin-bottom: 14px; }
+  .tag.rec { background: rgba(253,185,6,.15); color: var(--yellow); border: 1px solid rgba(253,185,6,.4); }
+  .tag.pop { background: rgba(0,147,253,.15); color: var(--sky); border: 1px solid rgba(0,147,253,.4); }
+  .tag.acc { background: rgba(206,210,220,.08); color: var(--steel); border: 1px solid var(--edge); }
+  .hwc p { color: var(--steel); font-size: 14.5px; margin: 6px 0 12px; }
+  .hwc .spec { font: 12.5px/1.6 var(--mono); color: var(--dim); margin-bottom: 14px; }
+  .buy { list-style: none; padding: 0; margin: auto 0 0; display: grid; gap: 8px; }
+  .buy a { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--edge); color: var(--text); background: #0f161f; font-size: 14.5px; transition: border-color .15s, background .15s; }
+  .buy a:hover { border-color: var(--amber); background: rgba(253,185,6,.06); color: var(--text); }
+  .buy a small { color: var(--dim); }
+  .buy a::after { content: "→"; color: var(--amber); font-weight: 800; }
+  .note { margin-top: 18px; color: var(--dim); font-size: 13.5px; }
+  .res { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+  .res a { padding: 8px 12px; border: 1px solid var(--edge); border-radius: 999px; font-size: 14px; color: var(--steel); }
+  .res a:hover { border-color: var(--sky); color: var(--sky); }
+
+  /* after */
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 26px; }
+  @media (max-width: 820px) { .two { grid-template-columns: 1fr; } }
+  .box { background: var(--panel); border: 1px solid var(--edge); border-radius: 14px; padding: 22px; }
+  .box ol { margin: 8px 0 0; padding-left: 20px; color: var(--steel); }
+  .box li { margin: 7px 0; }
+  code { font: 13px var(--mono); background: #0b0f14; border: 1px solid var(--edge); border-radius: 5px; padding: 1px 6px; color: var(--silver); }
+
+  /* final cta + footer */
+  .final { text-align: center; background: radial-gradient(700px 300px at 50% 0%, rgba(0,147,253,.22), transparent 70%); }
+  .final .actions { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin-top: 26px; }
+  footer { border-top: 1px solid #16202b; padding: 34px 0 46px; color: var(--dim); font-size: 13.5px; }
+  footer .wrap { display: grid; grid-template-columns: auto 1fr; gap: 26px; align-items: center; }
+  footer img { width: 150px; height: auto; }
+  @media (max-width: 640px) { footer .wrap { grid-template-columns: 1fr; } }
+
+  .reveal { opacity: 0; transform: translateY(18px); transition: opacity .6s ease, transform .6s ease; }
+  .reveal.in { opacity: 1; transform: none; }
+  @media (prefers-reduced-motion: reduce) { .reveal { opacity: 1; transform: none; } .pin::after { animation: none; } .btn:hover,.feat:hover { transform: none; } }
 </style>
 </head>
 <body>
-<main>
-  <h1>jeSDR Companion Display</h1>
-  <p class="sub">A touchscreen dashboard for the sBitx running jeSDR: frequency, S-meter, waterfall, operator controls,
-    FT8 decodes, a CW decoder and macros, on a 2.8" ESP32 display.</p>
 
-  <div class="card">
-    <h2 style="margin-top:0">1. Choose your board</h2>
-    <div class="boards" id="boards"></div>
-
-    <h2>2. Connect and install</h2>
-    <p>Plug the display into this computer with a USB data cable, then press the button and pick its serial port.</p>
-    <div class="install">
-      <esp-web-install-button id="installer" manifest="firmware/manifest-esp32-32e.json">
-        <button slot="activate">Install firmware</button>
-        <span slot="unsupported" class="warn">This browser can't flash devices. Use Chrome or Edge on a desktop computer.</span>
-        <span slot="not-allowed" class="warn">Flashing needs a secure (https) page.</span>
-      </esp-web-install-button>
-      <span class="version" id="version">loading version...</span>
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="img/jesdr-icon-192.png" alt=""> Companion Display</a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#tour">Tour</a>
+      <a href="#hardware">Get the hardware</a>
+      <a href="https://github.com/drexjj/jeSDR-Companion-Display-CYD">GitHub</a>
+      <a class="cta" href="#install">Install</a>
     </div>
   </div>
+</nav>
 
-  <h2>Before you start</h2>
-  <ol>
-    <li>Use <b>Chrome</b> or <b>Edge</b> on Windows, macOS, Linux or ChromeOS. Phones and Safari can't flash.</li>
-    <li>No port listed? Install the <b>CH340</b> USB driver, try another cable (some only charge), then reconnect.</li>
-    <li>If connecting fails, hold the board's <b>BOOT</b> button while you press Install, and let go once flashing starts.</li>
-    <li>Not sure which board you have? Look at the USB ports and the module: <b>one micro-USB</b> is the classic
-      ESP32-2432S028R, <b>micro-USB + USB-C</b> is the two-port version, and <b>ESP32-32E</b> is printed on that module.
-      If a two-port board shows a garbled or blank picture, flash the ST7789 option instead.</li>
-  </ol>
+<header class="hero" id="top">
+  <div class="wrap">
+    <div>
+      <img class="logo" src="img/jesdr-logo-dark-600.png" srcset="img/jesdr-logo-dark-600.png 1x, img/jesdr-logo-dark-1200.png 2x" alt="jeSDR" width="600" height="290">
+      <h1><span class="grad">Companion Display</span><br>your sBitx at a glance.</h1>
+      <p class="lead">A live waterfall, real S-meter, operator controls, FT8 decodes, a CW decoder and one-tap macros,
+        on a 2.8" ESP32 touchscreen that sits right next to your radio. It talks to jeSDR over Wi-Fi.
+        Nothing to install on the sBitx.</p>
+      <div class="actions">
+        <a class="btn primary" href="#install">⚡ Install in your browser</a>
+        <a class="btn ghost" href="#tour">Take the tour</a>
+      </div>
+      <div class="fine">Hardware from about $10 · flashing takes about a minute · free and open source</div>
+      <div class="chips">
+        <span class="chip"><b>TCI</b> waterfall</span><span class="chip"><b>FT8</b>/FT4/FT2</span>
+        <span class="chip"><b>CW</b> decoder</span><span class="chip"><b>Macros</b></span><span class="chip"><b>Web</b> setup</span>
+      </div>
+    </div>
+    <div class="device">
+      <span class="glow-tag">LIVE</span>
+      <div class="glass"><img src="img/companion-screen.gif" alt="The companion display showing 14.200 MHz USB with S-meter, spectrum and waterfall" width="320" height="240"></div>
+    </div>
+  </div>
+</header>
 
-  <h2>After installing</h2>
-  <ol>
-    <li>The display starts in <b>SETUP</b>. Tap <b>Wi-Fi network</b>, pick your network and type the password.</li>
-    <li>Set <b>Radio IP</b> to the address of your sBitx running jeSDR.</li>
-    <li>If taps land in the wrong place, use <b>Calibrate touch</b>. If colors look wrong, use <b>Invert colors</b>.</li>
-    <li>From then on, the display's own web page at <code>http://&lt;display-ip&gt;/</code> has screenshots and every setting.</li>
-  </ol>
-  <p>Choosing <b>Erase device</b> when asked clears saved settings (Wi-Fi, radio IP, calibration, FT macros).
-    For an update, leave it off to keep them.</p>
+<div class="stats">
+  <div class="wrap">
+    <div class="stat"><b class="grad">5</b><span>supported boards</span></div>
+    <div class="stat"><b class="grad">0</b><span>things to install on the radio</span></div>
+    <div class="stat"><b class="grad">1</b><span>click to flash</span></div>
+    <div class="stat"><b class="grad">~$10</b><span>to get started</span></div>
+  </div>
+</div>
 
-  <footer>
-    Source, manual and releases: <a href="https://github.com/drexjj/jeSDR-Companion-Display-CYD">github.com/drexjj/jeSDR-Companion-Display-CYD</a><br>
-    Flashing uses <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>.
-  </footer>
-</main>
+<section id="features">
+  <div class="wrap">
+    <div class="kicker reveal">What it does</div>
+    <h2 class="reveal">Everything you glance at, <span class="grad">without the laptop.</span></h2>
+    <p class="lead reveal">Keep jeSDR's main screen in view while you operate: tune, check the band, copy CW,
+      watch FT8 roll in and fire off macros, all from a screen the size of a business card.</p>
+    <div class="grid">
+      <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 17l4-6 4 3 4-8 6 11"/><path d="M3 21h18"/></svg></div>
+        <h3>Live waterfall</h3><p>A spectrum and waterfall from jeSDR's TCI IQ stream, centered on your dial. Tap a signal to tune to it.</p></div>
+      <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 14a8 8 0 0 1 16 0"/><path d="M12 14l4-5"/><path d="M4 18h16"/></svg></div>
+        <h3>Real meters</h3><p>S-units and dBm with peak hold on receive. Power and SWR while you transmit.</p></div>
+      <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="12" r="2"/><circle cx="10" cy="17" r="2"/><path d="M8 7h12M4 12h12M12 17h8M4 17h4"/></svg></div>
+        <h3>Operator controls</h3><p>Volume, IF gain, AGC, filter, NR, NB, notch, drive, mic, split, RIT and XIT. The pages change with the mode.</p></div>
+      <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6M7 17h8"/></svg></div>
+        <h3>FT8 decodes</h3><p>Watch FT8, FT4 and FT2 decodes as they arrive. Tap one, then ANSWER, to call that station.</p></div>
+      <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 12h3M9 12h1M13 12h5M21 12h0"/><path d="M3 7h1M7 7h5M15 7h1M19 7h2"/><path d="M3 17h5M11 17h1M15 17h6"/></svg></div>
+        <h3>CW decoder</h3><p>Copies CW on the display itself, adapting to the sender from 8 to 50 WPM, with the text along the waterfall.</p></div>
+      <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg></div>
+        <h3>One-tap macros</h3><p>Your CW and RTTY/PSK macros, FT8 controls with four macros of your own, and the voice keyer, behind a big red STOP.</p></div>
+      <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0"/><path d="M5 13a10 10 0 0 1 14 0"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><circle cx="12" cy="20" r="1"/></svg></div>
+        <h3>Set up anywhere</h3><p>Pick Wi-Fi from a scan and type on the on-screen keyboard, or change every setting from your phone's browser.</p></div>
+      <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="12" rx="2"/><path d="M9 21h6M12 17v4"/><path d="M8 11l2 2 4-4"/></svg></div>
+        <h3>Your way</h3><p>Four screen rotations, touch calibration, band and mode pickers, keypad frequency entry and screenshots.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="tour" style="background:var(--bg2)">
+  <div class="wrap">
+    <div class="kicker reveal">Take the tour</div>
+    <h2 class="reveal">One screen, <span class="grad">the whole station.</span></h2>
+    <p class="lead reveal">This is a real capture from the display. Hover over or tap the numbers.</p>
+    <div class="tour">
+      <div class="shot reveal" id="shot">
+        <img src="img/companion-screen.gif" alt="Companion display main screen" width="320" height="240">
+      </div>
+      <ol class="legend reveal" id="legend"></ol>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <div class="kicker reveal">Install</div>
+    <h2 class="reveal">Flash it <span class="grad">straight from this page.</span></h2>
+    <p class="lead reveal">No toolchain, no drivers to fight (usually). Choose your board, plug it in and press Install.</p>
+    <div class="install-card reveal">
+      <div class="steps">
+        <div>
+          <p class="step-h">1 · Choose your board</p>
+          <div class="boards" id="boards"></div>
+        </div>
+        <div>
+          <p class="step-h">2 · Connect and install</p>
+          <p style="margin:0 0 16px;color:var(--steel)">Connect the display with a USB <b>data</b> cable, press the button and pick its serial port.</p>
+          <esp-web-install-button id="installer" manifest="firmware/manifest-esp32-32e.json">
+            <button slot="activate" class="btn primary">⚡ Install firmware</button>
+            <span slot="unsupported" class="warn">This browser can't flash devices. Use Chrome or Edge on a desktop computer.</span>
+            <span slot="not-allowed" class="warn">Flashing needs a secure (https) page.</span>
+          </esp-web-install-button>
+          <div class="version" id="version">loading version…</div>
+          <ul class="tips">
+            <li>Use <b>Chrome</b> or <b>Edge</b> on a computer. Phones and Safari can't flash.</li>
+            <li>No port listed? Install the <b>CH340</b> USB driver or try another cable.</li>
+            <li>Won't connect? Hold <b>BOOT</b> while you press Install.</li>
+            <li><b>Erase device</b> clears saved settings. Leave it off for updates.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="hardware" style="background:var(--bg2)">
+  <div class="wrap">
+    <div class="kicker reveal">Get the hardware</div>
+    <h2 class="reveal">Pick up a board <span class="grad">for the price of a pizza.</span></h2>
+    <p class="lead reveal">Any of these 2.8" ESP32 touch displays works. They come from several makers, so check the model
+      number in the listing against the one below.</p>
+    <div class="hw">
+      <div class="hwc reveal">
+        <span class="tag rec">Recommended</span>
+        <h3>2.8" ESP32-32E display</h3>
+        <p>The board this project was built on. USB-C, a solid ESP32-WROOM-32E module and a sharp ILI9341 panel.</p>
+        <div class="spec">Model: E32R28T · resistive touch<br>Newer E32R28T-1 uses an ST7789: pick that option in the installer</div>
+        <ul class="buy">
+          <li><a href="https://www.elecrow.com/2-8-240x320-esp32-lcd-touch-display-with-wifi-and-bt-ble.html" target="_blank" rel="noopener">Elecrow store <small>maker's page</small></a></li>
+          <li><a href="https://www.amazon.com/DIYmalls-Display-E32R28T-Resistive-Touchscreen/dp/B0DRYP7M4K" target="_blank" rel="noopener">Amazon: DIYmalls E32R28T <small>single</small></a></li>
+          <li><a href="https://www.amazon.com/Display-ESP32-32E-Dual-core-Acrylic-Development/dp/B0GR4BMWFT" target="_blank" rel="noopener">Amazon: ESP32-32E 2-pack <small>with cases</small></a></li>
+        </ul>
+      </div>
+      <div class="hwc reveal">
+        <span class="tag pop">Most popular</span>
+        <h3>ESP32-2432S028R "CYD"</h3>
+        <p>The famous Cheap Yellow Display, easy to find everywhere. Comes with one micro-USB port, or micro-USB plus USB-C on newer boards.</p>
+        <div class="spec">Model: ESP32-2432S028R · ILI9341 · resistive touch<br>Two-port boards: pick "two USB ports" in the installer</div>
+        <ul class="buy">
+          <li><a href="https://www.amazon.com/DIYmalls-ESP32-2432S028R-Resistive-ESP-WROOM-32-Development/dp/B0CG2WQGP9" target="_blank" rel="noopener">Amazon: DIYmalls CYD <small>single</small></a></li>
+          <li><a href="https://www.amazon.com/DIYmalls-ESP32-2432S028R-ESP32-Display-ESP-WROOM-32/dp/B0D8W9DSYZ" target="_blank" rel="noopener">Amazon: DIYmalls CYD <small>+ acrylic case</small></a></li>
+          <li><a href="https://www.amazon.com/DIYmalls-ESP32-2432S028R-Resistive-Touchscreen-Development/dp/B0DNM4SKSJ" target="_blank" rel="noopener">Amazon: DIYmalls CYD <small>2-pack</small></a></li>
+        </ul>
+      </div>
+      <div class="hwc reveal">
+        <span class="tag acc">Also handy</span>
+        <h3>Finishing touches</h3>
+        <p>Most boards include a stylus. Resistive touch works best with it or a fingernail.</p>
+        <div class="spec">· A USB <b>data</b> cable (some only charge)<br>· A 5 V USB power supply for the shack<br>· A case or stand to sit beside the radio</div>
+        <ul class="buy">
+          <li><a href="https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display" target="_blank" rel="noopener">3D-printable CYD cases <small>community</small></a></li>
+          <li><a href="https://www.lcdwiki.com/2.8inch_ESP32-32E-7789" target="_blank" rel="noopener">ESP32-32E documentation <small>LCDwiki</small></a></li>
+          <li><a href="https://drexjj.github.io/jeSDR/" target="_blank" rel="noopener">jeSDR for the sBitx <small>the radio side</small></a></li>
+        </ul>
+      </div>
+    </div>
+    <p class="note">These are links to third-party sellers, not affiliate links, and neither this project nor jeSDR is
+      affiliated with them. Listings and prices change, so check the model number and the photos before you buy.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="kicker reveal">First power-up</div>
+    <h2 class="reveal">On the air <span class="grad">in two minutes.</span></h2>
+    <div class="two">
+      <div class="box reveal"><h3>Set it up</h3>
+        <ol>
+          <li>The display opens <b>SETUP</b>. Tap <b>Wi-Fi network</b>, pick yours and type the password.</li>
+          <li>Set <b>Radio IP</b> to your sBitx running jeSDR.</li>
+          <li>Taps off? <b>Calibrate touch</b>. Colors odd? <b>Invert colors</b>.</li>
+          <li>Done. The waterfall lights up as soon as it reaches jeSDR.</li>
+        </ol></div>
+      <div class="box reveal"><h3>Then make it yours</h3>
+        <ol>
+          <li>Open <code>http://&lt;display-ip&gt;/</code> to grab screenshots and change any setting from your phone.</li>
+          <li>Tap <b>MACRO</b> for CW, RTTY/PSK, FT8 and voice keyer macros.</li>
+          <li>Tap the <b>FT8</b> tile to watch decodes and answer CQs.</li>
+          <li>Rotate it to portrait and tuck it beside the radio.</li>
+        </ol></div>
+    </div>
+  </div>
+</section>
+
+<section class="final">
+  <div class="wrap">
+    <h2 class="reveal">Ready to give your sBitx <span class="grad">a second screen?</span></h2>
+    <p class="lead reveal" style="margin:0 auto">Grab a board, come back here and you'll be watching the waterfall in minutes.</p>
+    <div class="actions reveal">
+      <a class="btn primary" href="#install">⚡ Install now</a>
+      <a class="btn ghost" href="#hardware">Get the hardware</a>
+      <a class="btn ghost" href="https://github.com/drexjj/jeSDR-Companion-Display-CYD">Source on GitHub</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <a href="https://drexjj.github.io/jeSDR/"><img src="img/jesdr-logo-dark-600.png" alt="jeSDR" width="600" height="290"></a>
+    <div>
+      jeSDR Companion Display is open source:
+      <a href="https://github.com/drexjj/jeSDR-Companion-Display-CYD">github.com/drexjj/jeSDR-Companion-Display-CYD</a> ·
+      <a href="https://drexjj.github.io/jeSDR/">jeSDR</a> ·
+      flashing by <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a><br>
+      jeSDR is Copyright © 2026 J. Kujawa, W9JES, software for the sBitx HF transceiver.
+      jeSDR is not affiliated with the makers of the sBitx or with the display sellers listed above.
+    </div>
+  </div>
+</footer>
 
 <script>
+  // ---- installer: boards ----
   const BOARDS = [
-    { env: "esp32-32e",      name: "2.8\" ESP32-32E module",                 note: "E32R28T, ILI9341, \"ESP32-32E\" printed on the module" },
-    { env: "cyd",            name: "ESP32-2432S028R (CYD), one USB port",    note: "Classic Cheap Yellow Display with a micro-USB port" },
-    { env: "cyd2usb",        name: "ESP32-2432S028R, two USB ports",          note: "Micro-USB + USB-C, ILI9341 panel (most two-port boards)" },
-    { env: "cyd2usb-st7789", name: "ESP32-2432S028R, two USB ports, ST7789",  note: "Use if the two-port build shows a garbled or blank picture" },
+    { env: "esp32-32e",        name: "2.8\" ESP32-32E module",                  note: "E32R28T with ILI9341. \"ESP32-32E\" is printed on the module." },
+    { env: "esp32-32e-st7789", name: "2.8\" ESP32-32E module, ST7789 version",  note: "Newer E32R28T-1 boards. Use if the option above shows a garbled or blank picture." },
+    { env: "cyd",              name: "ESP32-2432S028R (CYD), one USB port",     note: "The classic Cheap Yellow Display, micro-USB only." },
+    { env: "cyd2usb",          name: "ESP32-2432S028R, two USB ports",          note: "Micro-USB + USB-C with an ILI9341 panel (most two-port boards)." },
+    { env: "cyd2usb-st7789",   name: "ESP32-2432S028R, two USB ports, ST7789",  note: "Use if the two-port option shows a garbled or blank picture." },
   ];
   const list = document.getElementById("boards");
   const installer = document.getElementById("installer");
@@ -108,8 +425,43 @@
   select(BOARDS[0].env);
   fetch("firmware/version.json", { cache: "no-store" })
     .then(r => r.json())
-    .then(v => { document.getElementById("version").textContent = "Firmware " + v.version + " - built " + v.built; })
+    .then(v => { document.getElementById("version").textContent = "Firmware " + v.version + " · built " + v.built; })
     .catch(() => { document.getElementById("version").textContent = "Firmware not built yet"; });
+
+  // ---- tour: numbered callouts on the real screenshot (positions in % of 320x240) ----
+  const SPOTS = [
+    { x: 17, y: 8,  t: "Band & mode",        d: "Tap for band and mode pickers, including jeSDR's own FT8, FT4, RTTY and PSK modes." },
+    { x: 66, y: 8,  t: "Frequency",          d: "Tap any digit to make it the tuning step, or use FREQ to type a frequency." },
+    { x: 24, y: 19, t: "Status line",        d: "Link state, tuning step, AGC, split and RIT badges, plus local time and UTC." },
+    { x: 46, y: 30, t: "S-meter",            d: "S-units, dBm and peak hold on receive. Power and SWR on transmit." },
+    { x: 50, y: 52, t: "Spectrum + waterfall", d: "Live from jeSDR's TCI IQ stream, with the passband shaded. Tap a signal to tune." },
+    { x: 38, y: 77, t: "Operator controls",  d: "Paged tiles: RX, DSP, TX and VFO, plus a CW page in CW. Levels open an adjuster." },
+    { x: 50, y: 92, t: "Tune & navigate",    d: "Tune in steps, enter a frequency, lock the dial, or open SETUP." },
+  ];
+  const shot = document.getElementById("shot"), legend = document.getElementById("legend");
+  function hi(i, on) {
+    shot.querySelectorAll(".pin")[i].classList.toggle("on", on);
+    legend.children[i].classList.toggle("on", on);
+  }
+  SPOTS.forEach((s, i) => {
+    const p = document.createElement("div");
+    p.className = "pin"; p.textContent = i + 1;
+    p.style.left = s.x + "%"; p.style.top = s.y + "%";
+    p.addEventListener("mouseenter", () => hi(i, true)); p.addEventListener("mouseleave", () => hi(i, false));
+    p.addEventListener("click", () => hi(i, !legend.children[i].classList.contains("on")));
+    shot.appendChild(p);
+    const li = document.createElement("li");
+    li.innerHTML = '<span class="n"></span><div><b></b><span></span></div>';
+    li.querySelector(".n").textContent = i + 1;
+    li.querySelector("b").textContent = s.t;
+    li.querySelector("div span").textContent = s.d;
+    li.addEventListener("mouseenter", () => hi(i, true)); li.addEventListener("mouseleave", () => hi(i, false));
+    legend.appendChild(li);
+  });
+
+  // ---- reveal on scroll ----
+  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }), { threshold: .12 });
+  document.querySelectorAll(".reveal").forEach(el => io.observe(el));
 </script>
 </body>
 </html>

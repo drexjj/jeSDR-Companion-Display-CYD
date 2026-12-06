@@ -15,6 +15,7 @@ import sys
 
 BOARDS = [
     ("esp32-32e",      "2.8\" ESP32-32E module (E32R28T)"),
+    ("esp32-32e-st7789", "2.8\" ESP32-32E module (E32R28T-1, ST7789)"),
     ("cyd",            "ESP32-2432S028R, single micro-USB"),
     ("cyd2usb",        "ESP32-2432S028R, micro-USB + USB-C (ILI9341)"),
     ("cyd2usb-st7789", "ESP32-2432S028R, micro-USB + USB-C (ST7789)"),
