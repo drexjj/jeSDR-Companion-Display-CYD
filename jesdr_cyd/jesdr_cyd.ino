@@ -267,8 +267,12 @@ void allocSprites() {
   sprFreq.setPsram(halSpritePsram());
   sprMeter.setPsram(halSpritePsram());
   sprScope.setPsram(halSpritePsram());
-  if (!sprFreq.createSprite(L.freq.w, L.freq.h)) Serial.println("freq sprite alloc failed");
-  if (!sprMeter.createSprite(L.W, L.mtrH))       Serial.println("meter sprite alloc failed");
+  // Boards without PSRAM draw the frequency and the meter straight onto the screen: the
+  // 32 KB those two sprites would take is what Wi-Fi and the network need to keep working.
+  if (!lowMem()) {
+    if (!sprFreq.createSprite(L.freq.w, L.freq.h)) Serial.println("freq sprite alloc failed");
+    if (!sprMeter.createSprite(L.W, L.mtrH))       Serial.println("meter sprite alloc failed");
+  }
   if (!sprScope.createSprite(L.W, L.scoH))       Serial.println("scope sprite alloc failed");
   memReport("screen buffers");
 }
@@ -1886,8 +1890,12 @@ int httpHeaders(Client& c, uint32_t t0, uint32_t limitMs) {
 volatile bool spriteLoanReq = false, spriteLoaned = false;
 
 void memReport(const char* what) {
-  Serial.printf("[mem] %s: free %u, largest block %u, lowest ever %u\n", what, (unsigned)ESP.getFreeHeap(),
-                (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getMinFreeHeap());
+  // MALLOC_CAP_8BIT: memory that data and network buffers can use (ESP.getFreeHeap() on the
+  // classic ESP32 also counts instruction RAM, which they can't)
+  Serial.printf("[mem] %s: free %u, largest block %u, lowest ever %u\n", what,
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
 }
 
 // Only one HTTPS session at a time: two would never fit on the boards without PSRAM.
@@ -1947,7 +1955,8 @@ void spriteLoanPoll() {
   spriteLoaned = false;
   if (otaState == OTA_RUNNING) return;
   static uint32_t tryAt = 0;
-  bool missS = !sprScope.getBuffer(), missF = !sprFreq.getBuffer(), missM = !sprMeter.getBuffer();
+  bool missS = !sprScope.getBuffer();
+  bool missF = !lowMem() && !sprFreq.getBuffer(), missM = !lowMem() && !sprMeter.getBuffer();
   if (!(missS || missF || missM) || millis() - tryAt < 500) return;
   tryAt = millis();
   static uint32_t saidAt = 0;
@@ -2867,12 +2876,13 @@ void drawHeader() {
   int b = bandIndex(rig.freq);
   drawButton(L.band, "BAND", b >= 0 ? BANDS[b].name : "--");
   drawButton(L.mode, "MODE", curMode());
-  // Draw into the sprite, or straight onto the screen while the sprite's memory is lent
-  // to an HTTPS request (or couldn't be had back yet).
+  // Draw into the sprite, or straight onto the screen on boards without PSRAM (and while a
+  // sprite is missing). Directly, nothing is cleared first: the digits overwrite themselves
+  // with their background, so the frequency doesn't flicker.
   bool spr = sprFreq.getBuffer() != nullptr;
   lgfx::LovyanGFX& g = spr ? (lgfx::LovyanGFX&)sprFreq : (lgfx::LovyanGFX&)tft;
   const int ox = spr ? 0 : L.freq.x, oy = spr ? 0 : L.freq.y;
-  g.fillRect(ox, oy, L.freq.w, L.freq.h, C_BG);
+  if (spr) g.fillRect(ox, oy, L.freq.w, L.freq.h, C_BG);
   char big[12], small[6];
   uint32_t f = rig.freq;
   snprintf(big, sizeof big, "%lu.%03lu", (unsigned long)(f / 1000000), (unsigned long)((f / 1000) % 1000));
@@ -2893,8 +2903,16 @@ void drawHeader() {
   for (int i = 1; i < totalDigits; i++) place *= 10;
 
   nDigits = 0;
+  const int x0 = x, xEnd = x + wb + ws;
+  if (!spr) {
+    if (x0 > 0) g.fillRect(ox, oy, x0, L.freq.h, C_BG);
+    if (xEnd < L.freq.w) g.fillRect(ox + xEnd, oy, L.freq.w - xEnd, L.freq.h, C_BG);
+    g.fillRect(ox + x0, oy + base + 3, xEnd - x0, 3, C_BG);   // the old step underline
+    // the small digits' background is shorter than the big ones': clear above them
+    g.fillRect(ox + x0 + wb, oy, ws, base - 15, C_BG);
+  }
   g.setTextDatum(L_BASELINE);
-  g.setTextColor(col);
+  g.setTextColor(col, C_BG);
   const GFXfont* fonts[2] = {&FreeSansBold18pt7b, &FreeSansBold12pt7b};
   const char* parts[2] = {big, small};
   for (int part = 0; part < 2; part++) {
@@ -2995,7 +3013,7 @@ void drawMeter() {
   bool spr = sprMeter.getBuffer() != nullptr;  // straight to the screen while the sprite is lent
   lgfx::LovyanGFX& g = spr ? (lgfx::LovyanGFX&)sprMeter : (lgfx::LovyanGFX&)tft;
   const int oy = spr ? 0 : L.mtrY;
-  g.fillRect(0, oy, L.W, L.mtrH, C_BG);
+  if (spr) g.fillRect(0, oy, L.W, L.mtrH, C_BG);   // directly: every part overwrites itself
   const int barY = oy + 10, barH = L.mtrH - 14, BW = L.barW;
 
   g.setTextDatum(TC_DATUM);
@@ -3004,12 +3022,10 @@ void drawMeter() {
   for (int i = 0; i < 7; i++) {
     int x = dbToX(marks[i], BAR_X, BW);
     int lx = (i == 6) ? x - 8 : x;
-    g.setTextColor(marks[i] > 0 ? C_RED : C_DIM);
+    g.setTextColor(marks[i] > 0 ? C_RED : C_DIM, C_BG);
     g.drawString(labels[i], lx, oy + 1, 1);
     g.drawFastVLine(x, barY - 2, 2, C_EDGE);
   }
-  g.fillRect(BAR_X, barY, BW, barH, C_PANEL);
-
   int fillTo;
   if (rig.ptt) {
     float w = rig.watts < 0 ? 0 : rig.watts;
@@ -3018,10 +3034,17 @@ void drawMeter() {
     fillTo = rig.strengthOk ? dbToX(rig.strength, BAR_X, BW) : BAR_X;
   }
   int s9x = dbToX(0, BAR_X, BW);
-  for (int x = BAR_X + 1; x < fillTo; x += 4) {
+  // the bar's frame, then lit segments with their gaps, then the unlit rest
+  g.fillRect(BAR_X, barY, BW, 2, C_PANEL);
+  g.fillRect(BAR_X, barY + barH - 2, BW, 2, C_PANEL);
+  g.drawFastVLine(BAR_X, barY + 2, barH - 4, C_PANEL);
+  int x = BAR_X + 1;
+  for (; x < fillTo; x += 4) {
     uint16_t c = rig.ptt ? C_RED : (x < s9x ? C_ACCENT : C_RED);
     g.fillRect(x, barY + 2, 3, barH - 4, c);
+    g.drawFastVLine(x + 3, barY + 2, barH - 4, C_PANEL);
   }
+  if (x < BAR_X + BW) g.fillRect(x, barY + 2, BAR_X + BW - x, barH - 4, C_PANEL);
 
   if (!rig.ptt && rig.strengthOk) {
     if (rig.strength >= peakDb || millis() - peakAt > 1500) { peakDb = rig.strength; peakAt = millis(); }
@@ -3031,27 +3054,29 @@ void drawMeter() {
   g.setTextDatum(TL_DATUM);
   char line2[20];
   int rx = L.readX;
+  g.setTextPadding(L.W - rx);                      // each readout wipes what it replaces
   if (rig.ptt) {
     char line1[16];
     if (rig.watts >= 0) snprintf(line1, sizeof line1, "TX %.0fW", rig.watts);
     else snprintf(line1, sizeof line1, "TX");
-    g.setTextColor(C_RED);
+    g.setTextColor(C_RED, C_BG);
     g.drawString(line1, rx, oy, 2);
     if (rig.swr > 0) snprintf(line2, sizeof line2, "SWR %.1f", rig.swr);
     else snprintf(line2, sizeof line2, "SWR --");
-    g.setTextColor(rig.swr > 2.0f ? C_AMBER : C_DIM);
+    g.setTextColor(rig.swr > 2.0f ? C_AMBER : C_DIM, C_BG);
     g.drawString(line2, rx, oy + L.mtrH - 9, 1);
   } else if (rig.strengthOk) {
-    g.setTextColor(C_TEXT);
+    g.setTextColor(C_TEXT, C_BG);
     g.drawString(sUnits(rig.strength), rx, oy, 2);
     snprintf(line2, sizeof line2, "%d dBm", rig.strength - 73);
-    g.setTextColor(C_DIM);
+    g.setTextColor(C_DIM, C_BG);
     g.drawString(line2, rx, oy + L.mtrH - 9, 1);
   } else {
-    g.setTextColor(C_DIM);
+    g.setTextColor(C_DIM, C_BG);
     g.drawString("S --", rx, oy, 2);
-    if (strengthUnsupported) g.drawString("no meter", rx, oy + L.mtrH - 9, 1);
+    g.drawString(strengthUnsupported ? "no meter" : "", rx, oy + L.mtrH - 9, 1);
   }
+  g.setTextPadding(0);
   if (spr) sprMeter.pushSprite(0, L.mtrY);
 }
 
