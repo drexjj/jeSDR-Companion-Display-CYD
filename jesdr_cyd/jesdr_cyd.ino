@@ -44,6 +44,7 @@
 #include <HTTPClient.h>
 #include <HTTPUpdate.h>
 #include <esp_ota_ops.h>
+#include <esp_system.h>
 #include <WiFiUdp.h>
 #include <WebServer.h>
 #include <SPI.h>
@@ -132,6 +133,8 @@ extern volatile bool heardWant, heardDirty;
 extern uint32_t heardAt;
 extern volatile uint32_t spotGen;
 extern volatile int otaState;
+bool tlsBegin(const char* who);
+void tlsEnd();
 enum { OTA_IDLE, OTA_CHECKING, OTA_CURRENT, OTA_AVAIL, OTA_FAIL, OTA_RUNNING };
 extern MemChan mem[];
 extern int memEditIdx;
@@ -1834,14 +1837,71 @@ int spotSnapshot(Spot* out) {
   return n;
 }
 
+// ---- Memory for HTTPS ------------------------------------------------------------------
+// A TLS session needs about 45 KB of heap: two 16 KB record buffers plus the handshake.
+// The classic ESP32 boards have no PSRAM, and with Wi-Fi, the IQ stream and the screen
+// sprites running there isn't that much left. On those boards the frequency and meter
+// sprites (about 32 KB) are released while a request runs; those two areas pause for a
+// second or two and the waterfall keeps going. Every request checks the heap first and is
+// skipped, not attempted, when it wouldn't fit.
+#if defined(CONFIG_IDF_TARGET_ESP32)
+const bool LOWMEM_BOARD = true;
+#else
+const bool LOWMEM_BOARD = false;
+#endif
+const uint32_t TLS_MIN_FREE = 52000, TLS_MIN_BLOCK = 20000;
+volatile bool spriteLoanReq = false, spriteLoaned = false;
+
+void memReport(const char* what) {
+  Serial.printf("[mem] %s: free %u, largest block %u, lowest ever %u\n", what, (unsigned)ESP.getFreeHeap(),
+                (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getMinFreeHeap());
+}
+
+// core 0: get room for a TLS session; false = not enough memory, don't try
+bool tlsBegin(const char* who) {
+  if (LOWMEM_BOARD && !halSpritePsram()) {
+    spriteLoanReq = true;
+    for (int i = 0; i < 100 && !spriteLoaned; i++) vTaskDelay(pdMS_TO_TICKS(20));
+  }
+  memReport(who);
+  if (ESP.getFreeHeap() >= TLS_MIN_FREE && ESP.getMaxAllocHeap() >= TLS_MIN_BLOCK) return true;
+  Serial.printf("[mem] %s skipped: not enough memory for HTTPS\n", who);
+  tlsEnd();
+  return false;
+}
+
+void tlsEnd() { spriteLoanReq = false; }
+
+// core 1, from loop(): hand the sprites over and take them back
+void spriteLoanPoll() {
+  if (spriteLoanReq && !spriteLoaned) {
+    sprFreq.deleteSprite();
+    sprMeter.deleteSprite();
+    spriteLoaned = true;
+  } else if (!spriteLoanReq && spriteLoaned) {
+    bool ok = sprFreq.createSprite(L.freq.w, L.freq.h);
+    ok = sprMeter.createSprite(L.W, L.mtrH) && ok;
+    if (ok) {
+      spriteLoaned = false;
+      if (screen == SCR_MAIN) { dHeader = dMeter = true; }
+    } else {                                   // heap still busy: try again next pass
+      sprFreq.deleteSprite();
+      sprMeter.deleteSprite();
+    }
+  }
+}
+
 // ---- POTA: the public activator list, read as a stream (about 20 KB of JSON) ----
 uint32_t potaDial = 0;
 
 bool potaPoll() {
-  if (ESP.getMaxAllocHeap() < 40000) {          // a TLS session needs about 40 KB in one piece
-    setSpotStatus("POTA: not enough free memory right now");
-    return false;
-  }
+  if (!tlsBegin("POTA")) { setSpotStatus("POTA: not enough free memory right now"); return false; }
+  bool ok = potaFetch();
+  tlsEnd();
+  return ok;
+}
+
+bool potaFetch() {
   WiFiClientSecure c;
   c.setInsecure();                           // public, read-only data
   c.setTimeout(8);
@@ -1979,7 +2039,8 @@ void spotTask(void*) {
     // POTA once a minute, and soon after a band change
     if (S.pota && rig.freq) {
       bool moved = potaDial && labs((long)rig.freq - (long)potaDial) > 300000;
-      if (!lastPota || millis() - lastPota > 60000 || (moved && millis() - lastPota > 10000)) {
+      uint32_t every = LOWMEM_BOARD ? 120000 : 60000;
+      if (!lastPota || millis() - lastPota > every || (moved && millis() - lastPota > 10000)) {
         lastPota = millis();
         potaDial = rig.freq;
         potaPoll();
@@ -2091,7 +2152,13 @@ void rbnHeardMe(const char* skimmer, double khz, int snr) {
 // PSK Reporter: who received our call sign in the last 30 minutes (streamed XML)
 bool pskrPoll() {
   if (!myCall[0]) { setHeardStatus("waiting for your call sign from jeSDR"); return false; }
-  if (ESP.getMaxAllocHeap() < 40000) { setHeardStatus("not enough free memory right now, retrying"); return false; }
+  if (!tlsBegin("PSK Reporter")) { setHeardStatus("not enough free memory right now, retrying"); return false; }
+  bool ok = pskrFetch();
+  tlsEnd();
+  return ok;
+}
+
+bool pskrFetch() {
   setHeardStatus("asking PSK Reporter...");
   WiFiClientSecure c;
   c.setInsecure();
@@ -2696,6 +2763,7 @@ void drawHeader() {
   int b = bandIndex(rig.freq);
   drawButton(L.band, "BAND", b >= 0 ? BANDS[b].name : "--");
   drawButton(L.mode, "MODE", curMode());
+  if (!sprFreq.getBuffer()) return;            // lent to an HTTPS request for a moment
 
   sprFreq.fillSprite(C_BG);
   char big[12], small[6];
@@ -2816,6 +2884,7 @@ void drawSub() {
 }
 
 void drawMeter() {
+  if (!sprMeter.getBuffer()) return;           // lent to an HTTPS request for a moment
   sprMeter.fillSprite(C_BG);
   const int barY = 10, barH = L.mtrH - 14, BW = L.barW;
 
@@ -5177,8 +5246,13 @@ void otaPollCheck() {
   autoDone = true;
   otaCheckReq = false;
   if (!otaSupported() || otaState == OTA_RUNNING) return;
-  if (ESP.getMaxAllocHeap() < 40000) { otaSetState(OTA_FAIL, "not enough free memory, try again"); return; }
   otaSetState(OTA_CHECKING, "checking...");
+  if (!tlsBegin("update check")) { otaSetState(OTA_FAIL, "not enough free memory, try again"); return; }
+  otaFetchVersion();
+  tlsEnd();
+}
+
+void otaFetchVersion() {
   WiFiClientSecure c;
   c.setInsecure();
   HTTPClient http;
@@ -5236,7 +5310,11 @@ void otaInstall() {
   tft.drawString(t, L.W / 2, TITLE_H + 24, 2);
   tft.drawString("Keep the display powered", L.W / 2, L.H - 30, 1);
   otaDrawProgress(0, "downloading");
-  delay(300);
+  delay(500);                                   // let the IQ stream wind down
+  sprFreq.deleteSprite();                       // the main screen isn't showing: give its memory to TLS
+  sprMeter.deleteSprite();
+  sprScope.deleteSprite();
+  memReport("update install");
   WiFiClientSecure c;
   c.setInsecure();
   c.setTimeout(20);
@@ -5259,6 +5337,7 @@ void otaInstall() {
   tft.setTextColor(C_AMBER, C_BG);
   tft.drawString(fitText(t, L.W - 10, 1), L.W / 2, L.H / 2 + 34, 1);
   delay(3000);
+  allocSprites();
   S.wf = wfWas;
   updateIqWanted();
   showSetup();
@@ -5928,6 +6007,14 @@ void splash(const char* line) {
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
+  {
+    static const char* RR[] = {"unknown", "power on", "external pin", "software restart", "crash (panic)",
+                               "interrupt watchdog", "task watchdog", "other watchdog", "deep sleep",
+                               "brownout (power supply dipped)", "SDIO"};
+    int r = (int)esp_reset_reason();
+    Serial.printf("\njeSDR companion v%s %s, last restart: %s\n", FW_VERSION, PIOENV,
+                  r >= 0 && r < (int)(sizeof RR / sizeof RR[0]) ? RR[r] : "?");
+  }
   halLedBegin();
   setLed(false, false, true);
 
@@ -6004,6 +6091,9 @@ void checkRadioUpdate() {}
 #endif
 
 void loop() {
+  static uint32_t memAt = 0;
+  if (millis() - memAt > 60000) { memAt = millis(); memReport("running"); }
+  spriteLoanPoll();
   handleTouch();
   checkRadioUpdate();
   pollSerialCmd();
