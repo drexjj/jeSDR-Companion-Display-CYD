@@ -105,6 +105,11 @@ struct Settings {
   bool invert = false;      // display color inversion
   bool swapRB = false;      // swap red and blue (panels shipped with either color order)
   bool calValid = false;    // touch calibration present
+  uint8_t peakIdx = 2;      // spectrum peak hold: index into PEAK_S
+  uint8_t wfBlk = 2;        // waterfall black level: index into WF_BLACK
+  uint8_t wfCon = 1;        // waterfall contrast: index into WF_CONTRAST
+  uint8_t bandPlan = 1;     // band-plan strip: 0 off, 1 auto (from grid), 2..4 = IARU region 1..3
+  bool miles = false;       // FT8 list distances in miles
   String ftm[4];            // FT8/FT4/FT2 macros, "LABEL|text"
   float cal[6];             // raw -> landscape: lx = c0*rx + c1*ry + c2, ly = c3*rx + c4*ry + c5
 } S;
@@ -120,6 +125,11 @@ void loadSettings() {
   S.inv     = prefs.getBool("inv", false);
   S.invert  = prefs.getBool("invert", DEFAULT_INVERT);
   S.swapRB  = prefs.getBool("swaprb", false);
+  S.peakIdx  = prefs.getUChar("peak", 2);
+  S.wfBlk    = prefs.getUChar("wfblk", 2);
+  S.wfCon    = prefs.getUChar("wfcon", 1);
+  S.bandPlan = prefs.getUChar("bplan", 1);
+  S.miles    = prefs.getBool("miles", false);
   S.calValid = prefs.getBytes("cal", S.cal, sizeof(S.cal)) == sizeof(S.cal);
   for (int i = 0; i < 4; i++) {
     char k[6];
@@ -129,6 +139,10 @@ void loadSettings() {
   prefs.end();
   if (S.rot > 3) S.rot = 1;
   if (S.spanIdx >= NSPANS) S.spanIdx = 1;
+  if (S.peakIdx > 4) S.peakIdx = 2;
+  if (S.wfBlk > 5) S.wfBlk = 2;
+  if (S.wfCon > 3) S.wfCon = 1;
+  if (S.bandPlan > 4) S.bandPlan = 1;
 }
 
 void saveSettings() {
@@ -142,6 +156,11 @@ void saveSettings() {
   prefs.putBool("inv", S.inv);
   prefs.putBool("invert", S.invert);
   prefs.putBool("swaprb", S.swapRB);
+  prefs.putUChar("peak", S.peakIdx);
+  prefs.putUChar("wfblk", S.wfBlk);
+  prefs.putUChar("wfcon", S.wfCon);
+  prefs.putUChar("bplan", S.bandPlan);
+  prefs.putBool("miles", S.miles);
   for (int i = 0; i < 4; i++) {
     char k[6];
     snprintf(k, sizeof k, "ftm%d", i + 1);
@@ -1677,10 +1696,216 @@ void consoleTask(void*) {
 }
 
 // ============================================================================
+// Spectrum extras: peak hold, waterfall levels, band plan; FT8 distance and bearing
+// ============================================================================
+const uint8_t PEAK_S[] = {0, 1, 2, 3, 5};             // peak hold time, seconds (0 = off)
+const int8_t WF_BLACK[] = {-6, -3, 0, 3, 6, 9};       // dB added to the waterfall's black point
+const uint8_t WF_CONTRAST[] = {60, 45, 32, 22};       // dB from black to full color
+const char* const WF_CON_NAME[] = {"Low", "Normal", "High", "Max"};
+
+// Simplified IARU band plans: CW, narrow-band digital and phone/all-mode segments.
+// A guide only: national rules come first. Frequencies in Hz.
+enum { BP_NONE = 0, BP_CW, BP_DIG, BP_PH };
+const BpSeg BP_R1[] = {
+  {1810000, 1838000, BP_CW}, {1838000, 1843000, BP_DIG}, {1843000, 2000000, BP_PH},
+  {3500000, 3570000, BP_CW}, {3570000, 3600000, BP_DIG}, {3600000, 3800000, BP_PH},
+  {5351500, 5354000, BP_CW}, {5354000, 5366000, BP_PH}, {5366000, 5366500, BP_DIG},
+  {7000000, 7040000, BP_CW}, {7040000, 7060000, BP_DIG}, {7060000, 7200000, BP_PH},
+  {10100000, 10130000, BP_CW}, {10130000, 10150000, BP_DIG},
+  {14000000, 14070000, BP_CW}, {14070000, 14112000, BP_DIG}, {14112000, 14350000, BP_PH},
+  {18068000, 18095000, BP_CW}, {18095000, 18120000, BP_DIG}, {18120000, 18168000, BP_PH},
+  {21000000, 21070000, BP_CW}, {21070000, 21151000, BP_DIG}, {21151000, 21450000, BP_PH},
+  {24890000, 24915000, BP_CW}, {24915000, 24940000, BP_DIG}, {24940000, 24990000, BP_PH},
+  {28000000, 28070000, BP_CW}, {28070000, 28320000, BP_DIG}, {28320000, 29700000, BP_PH},
+  {50000000, 50100000, BP_CW}, {50100000, 50300000, BP_PH}, {50300000, 50400000, BP_DIG}, {50400000, 52000000, BP_PH},
+  {0, 0, 0}};
+const BpSeg BP_R2[] = {
+  {1800000, 1840000, BP_CW}, {1840000, 1850000, BP_DIG}, {1850000, 2000000, BP_PH},
+  {3500000, 3570000, BP_CW}, {3570000, 3600000, BP_DIG}, {3600000, 4000000, BP_PH},
+  {5330500, 5406400, BP_PH},
+  {7000000, 7040000, BP_CW}, {7040000, 7060000, BP_DIG}, {7060000, 7300000, BP_PH},
+  {10100000, 10130000, BP_CW}, {10130000, 10150000, BP_DIG},
+  {14000000, 14070000, BP_CW}, {14070000, 14112000, BP_DIG}, {14112000, 14350000, BP_PH},
+  {18068000, 18095000, BP_CW}, {18095000, 18120000, BP_DIG}, {18120000, 18168000, BP_PH},
+  {21000000, 21070000, BP_CW}, {21070000, 21150000, BP_DIG}, {21150000, 21450000, BP_PH},
+  {24890000, 24915000, BP_CW}, {24915000, 24940000, BP_DIG}, {24940000, 24990000, BP_PH},
+  {28000000, 28070000, BP_CW}, {28070000, 28300000, BP_DIG}, {28300000, 29700000, BP_PH},
+  {50000000, 50100000, BP_CW}, {50100000, 50300000, BP_PH}, {50300000, 50400000, BP_DIG}, {50400000, 54000000, BP_PH},
+  {0, 0, 0}};
+const BpSeg BP_R3[] = {
+  {1800000, 1830000, BP_CW}, {1830000, 1840000, BP_DIG}, {1840000, 2000000, BP_PH},
+  {3500000, 3535000, BP_CW}, {3535000, 3900000, BP_PH},
+  {7000000, 7030000, BP_CW}, {7030000, 7040000, BP_DIG}, {7040000, 7300000, BP_PH},
+  {10100000, 10130000, BP_CW}, {10130000, 10150000, BP_DIG},
+  {14000000, 14070000, BP_CW}, {14070000, 14112000, BP_DIG}, {14112000, 14350000, BP_PH},
+  {18068000, 18095000, BP_CW}, {18095000, 18120000, BP_DIG}, {18120000, 18168000, BP_PH},
+  {21000000, 21070000, BP_CW}, {21070000, 21150000, BP_DIG}, {21150000, 21450000, BP_PH},
+  {24890000, 24915000, BP_CW}, {24915000, 24940000, BP_DIG}, {24940000, 24990000, BP_PH},
+  {28000000, 28070000, BP_CW}, {28070000, 28300000, BP_DIG}, {28300000, 29700000, BP_PH},
+  {50000000, 50100000, BP_CW}, {50100000, 50500000, BP_PH}, {50500000, 54000000, BP_PH},
+  {0, 0, 0}};
+// FT8 / FT4 dial frequencies; their signals sit 0..3 kHz above the dial (USB)
+const uint32_t FT8_DIALS[] = {1840000, 3573000, 5357000, 7074000, 10136000, 14074000, 18100000, 21074000,
+                              24915000, 28074000, 50313000};
+const uint32_t FT4_DIALS[] = {3575000, 7047500, 10140000, 14080000, 18104000, 21140000, 24919000, 28180000, 50318000};
+
+// Maidenhead locator -> latitude / longitude of the square's center (4 or 6 characters)
+bool gridToLatLon(const char* g, double& lat, double& lon) {
+  int n = strlen(g);
+  if (n < 4) return false;
+  char a = toupper(g[0]), b = toupper(g[1]);
+  if (a < 'A' || a > 'R' || b < 'A' || b > 'R' || !isdigit(g[2]) || !isdigit(g[3])) return false;
+  lon = (a - 'A') * 20.0 - 180.0 + (g[2] - '0') * 2.0;
+  lat = (b - 'A') * 10.0 - 90.0 + (g[3] - '0') * 1.0;
+  if (n >= 6 && isalpha(g[4]) && isalpha(g[5])) {
+    lon += (toupper(g[4]) - 'A') * (2.0 / 24) + 1.0 / 24;
+    lat += (toupper(g[5]) - 'A') * (1.0 / 24) + 0.5 / 24;
+  } else {
+    lon += 1.0;
+    lat += 0.5;
+  }
+  return true;
+}
+
+// IARU region from our own grid: 1 Europe/Africa/Middle East/Russia, 2 Americas, 3 Asia-Pacific
+int regionFromGrid(const char* g) {
+  double lat, lon;
+  if (!gridToLatLon(g, lat, lon)) return 2;
+  if (lon < -25) return 2;
+  if (lon < 60 || lat > 40) return 1;
+  return 3;
+}
+
+int bandPlanRegion() {
+  if (S.bandPlan == 0) return 0;
+  if (S.bandPlan == 1) return regionFromGrid(myGrid);
+  return S.bandPlan - 1;
+}
+
+uint8_t bandPlanKind(const BpSeg* t, double hz) {
+  for (; t->hi; t++) if (hz >= t->lo && hz < t->hi) return t->kind;
+  return BP_NONE;
+}
+
+// thin colored strip along the bottom of the spectrum, plus FT8/FT4 sub-band brackets
+void drawBandPlan(int W, int sh, float pxHz) {
+  int reg = bandPlanRegion();
+  if (!reg || rig.freq == 0) return;
+  const BpSeg* t = reg == 1 ? BP_R1 : (reg == 2 ? BP_R2 : BP_R3);
+  static const uint16_t COL[4] = {rgb(70, 22, 22), rgb(50, 120, 220), rgb(220, 155, 30), rgb(55, 160, 75)};
+  const int y = sh - 4;
+  int runX = 0;
+  uint8_t runK = 255;
+  for (int x = 0; x <= W; x++) {
+    uint8_t k = x < W ? bandPlanKind(t, (double)rig.freq + (x - W / 2) * (double)pxHz) : 254;
+    if (k != runK) {
+      if (runK < 4 && x > runX) sprScope.fillRect(runX, y, x - runX, 3, COL[runK]);
+      runK = k;
+      runX = x;
+    }
+  }
+  sprScope.setTextDatum(BL_DATUM);
+  for (int m = 0; m < 2; m++) {
+    const uint32_t* d = m ? FT4_DIALS : FT8_DIALS;
+    int n = m ? sizeof FT4_DIALS / sizeof FT4_DIALS[0] : sizeof FT8_DIALS / sizeof FT8_DIALS[0];
+    for (int i = 0; i < n; i++) {
+      int xa = W / 2 + (int)(((double)d[i] - (double)rig.freq) / pxHz);
+      int xb = W / 2 + (int)(((double)d[i] + 3000 - (double)rig.freq) / pxHz);
+      if (xb < 0 || xa >= W) continue;
+      int a = max(xa, 0), b = min(xb, W - 1);
+      uint16_t c = m ? rgb(200, 120, 230) : rgb(250, 210, 90);
+      sprScope.drawFastHLine(a, y - 2, b - a + 1, c);
+      if (xa >= 0) sprScope.drawFastVLine(xa, y - 4, 3, c);
+      if (xb < W) sprScope.drawFastVLine(xb, y - 4, 3, c);
+      if (b - a >= 20 && sh >= 26) {
+        sprScope.setTextColor(c);
+        sprScope.drawString(m ? "FT4" : "FT8", a + 2, y - 4, 1);
+      }
+    }
+  }
+}
+
+// ---- FT8 list: remember each station's grid so later messages show distance too ----
+struct GridMemo { char call[12]; char grid[5]; };
+GridMemo gridMemo[48];
+int gridMemoHead = 0;
+
+bool isGrid4(const char* t) {
+  return strlen(t) == 4 && t[0] >= 'A' && t[0] <= 'R' && t[1] >= 'A' && t[1] <= 'R' &&
+         isdigit(t[2]) && isdigit(t[3]) && strcmp(t, "RR73");
+}
+
+int splitWords(const char* msg, char w[][14], int maxw) {
+  int n = 0;
+  const char* p = msg;
+  while (*p && n < maxw) {
+    while (*p == ' ') p++;
+    if (!*p) break;
+    int k = 0;
+    while (*p && *p != ' ') { if (k < 13) w[n][k++] = *p; p++; }
+    w[n][k] = 0;
+    n++;
+  }
+  return n;
+}
+
+// sending station's call and (if the message carries one) its grid
+void ft8Sender(const char* msg, char* call, char* grid) {
+  char w[6][14];
+  int n = splitWords(msg, w, 6);
+  call[0] = grid[0] = 0;
+  if (n < 2) return;
+  bool cq = !strcmp(w[0], "CQ");
+  if (isGrid4(w[n - 1])) {
+    strcpy(grid, w[n - 1]);
+    strncpy(call, w[n - 2], 11);
+  } else {
+    strncpy(call, cq ? w[n - 1] : w[1], 11);
+  }
+  call[11] = 0;
+  char* lt = strchr(call, '<');                     // hashed calls: <K1ABC>
+  if (lt) { memmove(call, lt + 1, strlen(lt)); char* gt = strchr(call, '>'); if (gt) *gt = 0; }
+}
+
+void ft8Learn(const char* msg) {
+  char call[12], grid[5];
+  ft8Sender(msg, call, grid);
+  if (!call[0] || !grid[0]) return;
+  for (auto& m : gridMemo) if (!strcmp(m.call, call)) { strcpy(m.grid, grid); return; }
+  strcpy(gridMemo[gridMemoHead].call, call);
+  strcpy(gridMemo[gridMemoHead].grid, grid);
+  gridMemoHead = (gridMemoHead + 1) % 48;
+}
+
+// distance and bearing from our grid to the sender; false if either grid is unknown
+bool ft8DistBearing(const char* msg, int& dist, int& brg) {
+  double la1, lo1, la2, lo2;
+  if (!gridToLatLon(myGrid, la1, lo1)) return false;
+  char call[12], grid[5];
+  ft8Sender(msg, call, grid);
+  if (!grid[0]) {
+    if (!call[0]) return false;
+    for (auto& m : gridMemo) if (!strcmp(m.call, call)) { strcpy(grid, m.grid); break; }
+    if (!grid[0]) return false;
+  }
+  if (!gridToLatLon(grid, la2, lo2)) return false;
+  const double R = 6371.0, d2r = M_PI / 180.0;
+  double p1 = la1 * d2r, p2 = la2 * d2r, dl = (lo2 - lo1) * d2r;
+  double a = sin((p2 - p1) / 2) * sin((p2 - p1) / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2);
+  double km = 2 * R * atan2(sqrt(a), sqrt(1 - a));
+  double b = atan2(sin(dl) * cos(p2), cos(p1) * sin(p2) - sin(p1) * cos(p2) * cos(dl)) / d2r;
+  dist = (int)lround(S.miles ? km * 0.621371 : km);
+  brg = ((int)lround(b) + 360) % 360;
+  return true;
+}
+
+// ============================================================================
 // Waterfall rendering (UI side, core 1)
 // ============================================================================
 float rowDb[HAL_MAXW];
 float spec[HAL_MAXW];
+float pkDb[HAL_MAXW];            // spectrum peak hold
+uint32_t pkMs[HAL_MAXW];
 float noiseFloor = -100;
 bool wfStatsInit = false;
 bool lastWfMode = false;
@@ -1747,6 +1972,18 @@ void drawSpectrumPart() {
     else sprScope.drawPixel(x, y, C_ACCENT);
     prevY = y;
   }
+  if (PEAK_S[S.peakIdx]) {                            // peak hold trace
+    const uint16_t pc = rgb(235, 170, 60);
+    int py0 = -1;
+    for (int x = 0; x < W; x++) {
+      if (isnan(pkDb[x])) { py0 = -1; continue; }
+      int y = constrain((sh - 1) - (int)((pkDb[x] - bot) * (sh - 1) / (top - bot)), 0, sh - 1);
+      if (py0 >= 0 && abs(y - py0) > 1) sprScope.drawLine(x - 1, py0, x, y, pc);
+      else sprScope.drawPixel(x, y, pc);
+      py0 = y;
+    }
+  }
+  drawBandPlan(W, sh, pxHz);
   for (int y = 0; y < sh; y += 4) sprScope.drawFastVLine(W / 2, y, 2, rig.ptt ? C_RED : C_TEXT);
 
   char lbl[12];
@@ -1783,14 +2020,23 @@ void wfLine() {
     if (isnan(rowDb[x])) spec[x] = NAN;
     else spec[x] = (wfStatsInit && !isnan(spec[x])) ? spec[x] * 0.55f + rowDb[x] * 0.45f : rowDb[x];
   }
+  if (PEAK_S[S.peakIdx]) {
+    uint32_t now = millis(), hold = PEAK_S[S.peakIdx] * 1000UL;
+    for (int x = 0; x < W; x++) {
+      if (isnan(spec[x])) { pkDb[x] = NAN; continue; }
+      if (!wfStatsInit || isnan(pkDb[x]) || spec[x] >= pkDb[x]) { pkDb[x] = spec[x]; pkMs[x] = now; }
+      else if (now - pkMs[x] > hold) pkDb[x] = max(spec[x], pkDb[x] - 1.5f);   // fall back gently
+    }
+  }
   wfStatsInit = true;
   if (screen != SCR_MAIN || !wfMode()) return;
 
   const int sh = L.specH, wh = L.scoH - sh;
+  const float wfBlack = noiseFloor + 2 + WF_BLACK[S.wfBlk], wfRange = WF_CONTRAST[S.wfCon];
   sprScope.setScrollRect(0, sh, W, wh - cwStripH(), C_BG);
   sprScope.scroll(0, 1);
   for (int x = 0; x < W; x++) {
-    uint16_t c = isnan(rowDb[x]) ? C_BG : heat((rowDb[x] - noiseFloor - 2) / WF_RANGE_DB);
+    uint16_t c = isnan(rowDb[x]) ? C_BG : heat((rowDb[x] - wfBlack) / wfRange);
     sprScope.drawPixel(x, sh, c);
   }
   drawSpectrumPart();
@@ -2375,7 +2621,7 @@ void applyRotation() {
   computeLayout(S.rot);
   allocSprites();
   wfStatsInit = false;
-  for (int i = 0; i < HAL_MAXW; i++) spec[i] = NAN;
+  for (int i = 0; i < HAL_MAXW; i++) spec[i] = pkDb[i] = NAN;
 }
 
 // ============================================================================
@@ -2403,16 +2649,20 @@ void drawTitleBar(const char* title, const char* left, const char* right) {
   }
 }
 
-// ----- settings list (two pages) -----
-enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV, R_RESET, R_COUNT };
+// ----- settings list (several pages) -----
+enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
+                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_RESET, R_COUNT };
 // rows shown, in order (color inversion and red/blue swap only exist on SPI panels)
 #if HAL_PANEL_OPTS
-const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV, R_RESET};
+const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_RESET};
 #else
-const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV, R_RESET};
+const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV,
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_RESET};
 #endif
 const int SETUP_N = sizeof(SETUP_ORDER);
 const int SETUP_PER_PAGE = 6;
+const int SETUP_PAGES = (SETUP_N + SETUP_PER_PAGE - 1) / SETUP_PER_PAGE;
 int setupPage = 0;
 bool netDirty = false;
 uint32_t resetArmedAt = 0;
@@ -2427,7 +2677,9 @@ int setupPos(int r) {
 
 const char* setupLabel(int r) {
   static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "Rotation", "Calibrate touch",
-                                        "Invert colors", "Swap red/blue", "Waterfall", "Span", "Flip IQ", "Reset settings"};
+                                        "Invert colors", "Swap red/blue", "Waterfall", "Span", "Flip IQ",
+                                        "Peak hold", "WF black level", "WF contrast", "Band plan", "Distance",
+                                        "Reset settings"};
   return LABELS[r];
 }
 
@@ -2443,6 +2695,14 @@ String setupValue(int r) {
     case R_WF:    return S.wf ? "On" : "Off";
     case R_SPAN:  return String(SPANS[S.spanIdx] / 1000) + " kHz";
     case R_IQINV: return S.inv ? "On" : "Off";
+    case R_PEAK:  return PEAK_S[S.peakIdx] ? String(PEAK_S[S.peakIdx]) + " s" : String("Off");
+    case R_WFBLK: return (WF_BLACK[S.wfBlk] > 0 ? "+" : "") + String(WF_BLACK[S.wfBlk]) + " dB";
+    case R_WFCON: return WF_CON_NAME[S.wfCon];
+    case R_BPLAN:
+      if (S.bandPlan == 0) return "Off";
+      if (S.bandPlan == 1) return "Auto (Region " + String(regionFromGrid(myGrid)) + ")";
+      return "Region " + String(S.bandPlan - 1);
+    case R_UNITS: return S.miles ? "Miles" : "Kilometers";
     case R_RESET: return (resetArmedAt && millis() - resetArmedAt < 4000) ? "Tap again" : "";
   }
   return "";
@@ -2459,7 +2719,7 @@ void drawSetupStatus() {
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(C_TEXT, C_PANEL);
   char t[16];
-  snprintf(t, sizeof t, "SETUP %d/2", setupPage + 1);
+  snprintf(t, sizeof t, "SETUP %d/%d", setupPage + 1, SETUP_PAGES);
   tft.drawString(t, L.W / 2, 11, 2);
   tft.setTextColor(col, C_PANEL);
   tft.drawString(fitText(st, w, 1), L.W / 2, 26, 1);
@@ -2485,7 +2745,7 @@ void drawSetupRow(int r) {
 void showSetup() {
   screen = SCR_SETUP;
   tft.fillScreen(C_BG);
-  drawTitleBar("", "Done", setupPage ? "Back" : "More");
+  drawTitleBar("", "Done", setupPage == SETUP_PAGES - 1 ? "Back" : "More");
   drawSetupStatus();
   for (int p = setupFirst(); p < setupLast(); p++) drawSetupRow(SETUP_ORDER[p]);
   if (L.H - TITLE_H > SETUP_PER_PAGE * setupRowH()) {}   // leftover pixels stay background
@@ -3061,6 +3321,7 @@ void parseWsjtx(const uint8_t* b, int n) {
     d.dt10 = (int16_t)constrain((int)lround(dt * 10), -99, 99);
     d.df = (uint16_t)min(df, (uint32_t)9999);
     d.lowConf = low;
+    ft8Learn(d.msg);
     ft8[ft8Head] = d;
     ft8Head = (ft8Head + 1) % FT8_MAX;
     if (ft8Count < FT8_MAX) ft8Count++;
@@ -3108,6 +3369,7 @@ void demoDecodes() {                                   // a few sample lines for
   strncpy(d.msg, msgs[k++ % 8], sizeof d.msg - 1);
   d.msg[sizeof d.msg - 1] = 0;
   d.lowConf = random(10) == 0;
+  ft8Learn(d.msg);
   ft8[ft8Head] = d;
   ft8Head = (ft8Head + 1) % FT8_MAX;
   if (ft8Count < FT8_MAX) ft8Count++;
@@ -3240,15 +3502,36 @@ void drawDecodes() {
     prevSlot = slot;
     if (L.portrait)
       snprintf(line, sizeof line, "%02lu%02lu%02lu %3d %4u %s", sec / 3600, (sec / 60) % 60, sec % 60, d.snr, d.df, d.msg);
+    else if (L.W < 400)                              // mode is in the title; keep room for distance
+      snprintf(line, sizeof line, "%02lu%02lu%02lu %3d %4.1f %4u %s", sec / 3600, (sec / 60) % 60, sec % 60,
+               d.snr, d.dt10 / 10.0, d.df, d.msg);
     else
       snprintf(line, sizeof line, "%02lu%02lu%02lu %3d %4.1f %4u %-3s %s", sec / 3600, (sec / 60) % 60, sec % 60,
                d.snr, d.dt10 / 10.0, d.df, ft8ModeName(d.mode), d.msg);
+    // distance and bearing to the sender, right-aligned when there is room
+    char db[20] = "";
+    bool deg = false;
+    int dist, brg;
+    if (ft8DistBearing(d.msg, dist, brg)) {
+      const char* u = S.miles ? "mi" : "km";
+      snprintf(db, sizeof db, "%d%s %3d ", dist, u, brg);     // trailing space: room for the degree ring
+      deg = true;
+      if ((int)(strlen(line) + strlen(db)) + 1 > maxc) { snprintf(db, sizeof db, "%d%s", dist, u); deg = false; }
+      if ((int)(strlen(line) + strlen(db)) + 1 > maxc) db[0] = 0;
+    }
     if ((int)strlen(line) > maxc) line[maxc] = 0;
     bool cq = !strncmp(d.msg, "CQ ", 3) || !strcmp(d.msg, "CQ");
     uint16_t bg = idx == decSel ? C_PASS : C_BG;
     if (idx == decSel) tft.fillRect(0, y, L.W, rh, C_PASS);
     tft.setTextColor(d.lowConf ? C_DIM : (cq ? C_GREEN : C_TEXT), bg);
     tft.drawString(line, 3, y + 2, 1);
+    if (db[0]) {
+      tft.setTextDatum(TR_DATUM);
+      tft.setTextColor(C_ACCENT, bg);
+      tft.drawString(db, L.W - 3, y + 2, 1);
+      if (deg) tft.drawCircle(L.W - 6, y + 3, 1, C_ACCENT);
+      tft.setTextDatum(TL_DATUM);
+    }
   }
 }
 
@@ -3841,7 +4124,7 @@ void onSetupPress(int x, int y) {
       setupPage = 0;
       showMain();
     } else if (x > L.W - 72) {                      // More / Back
-      setupPage ^= 1;
+      setupPage = (setupPage + 1) % SETUP_PAGES;
       showSetup();
     }
     return;
@@ -3874,6 +4157,11 @@ void onSetupPress(int x, int y) {
     case R_WF:    S.wf = !S.wf; updateIqWanted(); dScope = true; drawSetupRow(R_WF); break;
     case R_SPAN:  S.spanIdx = (S.spanIdx + 1) % NSPANS; wfStatsInit = false; drawSetupRow(R_SPAN); break;
     case R_IQINV: S.inv = !S.inv; drawSetupRow(R_IQINV); break;
+    case R_PEAK:  S.peakIdx = (S.peakIdx + 1) % 5; drawSetupRow(R_PEAK); break;
+    case R_WFBLK: S.wfBlk = (S.wfBlk + 1) % 6; drawSetupRow(R_WFBLK); break;
+    case R_WFCON: S.wfCon = (S.wfCon + 1) % 4; drawSetupRow(R_WFCON); break;
+    case R_BPLAN: S.bandPlan = (S.bandPlan + 1) % 5; drawSetupRow(R_BPLAN); break;
+    case R_UNITS: S.miles = !S.miles; drawSetupRow(R_UNITS); break;
     case R_RESET:
       if (resetArmedAt && millis() - resetArmedAt < 4000) resetAllSettings();
       resetArmedAt = millis();
@@ -4103,6 +4391,12 @@ void handleGetSettings() {
   j += String(SPANS[S.spanIdx]);
   j += ",\"iqinv\":";
   j += S.inv ? "true" : "false";
+  j += ",\"peak\":" + String(S.peakIdx);
+  j += ",\"wfblk\":" + String(S.wfBlk);
+  j += ",\"wfcon\":" + String(S.wfCon);
+  j += ",\"bplan\":" + String(S.bandPlan);
+  j += ",\"miles\":";
+  j += S.miles ? "true" : "false";
   j += ",\"ftm\":[";
   for (int i = 0; i < 4; i++) {
     if (i) j += ",";
@@ -4162,6 +4456,11 @@ void handlePostSettings() {
     for (int k = 0; k < NSPANS; k++) if ((long)SPANS[k] == v && k != S.spanIdx) { S.spanIdx = k; wfStatsInit = false; }
   }
   if (web.hasArg("iqinv")) S.inv = web.arg("iqinv") == "1";
+  if (web.hasArg("peak"))  S.peakIdx  = constrain((int)web.arg("peak").toInt(), 0, 4);
+  if (web.hasArg("wfblk")) S.wfBlk    = constrain((int)web.arg("wfblk").toInt(), 0, 5);
+  if (web.hasArg("wfcon")) S.wfCon    = constrain((int)web.arg("wfcon").toInt(), 0, 3);
+  if (web.hasArg("bplan")) S.bandPlan = constrain((int)web.arg("bplan").toInt(), 0, 4);
+  if (web.hasArg("miles")) S.miles    = web.arg("miles") == "1";
   for (int i = 0; i < 4; i++) {
     char k[6];
     snprintf(k, sizeof k, "ftm%d", i + 1);

@@ -57,6 +57,8 @@ struct Ft8Decode {
 
 struct Rect { int16_t x, y, w, h; };
 
+struct BpSeg { uint32_t lo, hi; uint8_t kind; };   // band-plan segment, Hz
+
 struct Layout {
   int16_t W, H;
   Rect band, mode, freq, clock;    // clock.w == 0: clock sits in the status line

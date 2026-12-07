@@ -88,6 +88,14 @@ Notes on the new boards:
   e.g. `14.074` MHz or `7074` kHz. The range is 0.1–60 MHz. ESC cancels.
 - **Status line**: link state plus badges for STEP, SPLIT, RIT/XIT offset, NR, NB, ANF, AGC and LOCK.
 - **Waterfall**: a live spectrum and waterfall from jeSDR's TCI IQ stream. Tap a signal to tune to it.
+  - **Peak hold**: an amber trace over the spectrum holds each peak for 1 to 5 seconds (SETUP > Peak hold).
+  - **Black level and contrast**: SETUP > WF black level darkens or brightens the background; SETUP >
+    WF contrast sets how quickly signals reach full color. Useful in noisy locations.
+  - **Band plan**: a thin strip along the bottom of the spectrum shows the IARU band plan around the dial:
+    blue = CW, amber = narrow-band digital, green = phone / all modes, dark red = outside the band.
+    Amber and purple brackets mark the FT8 and FT4 sub-bands (dial to dial + 3 kHz). The region comes
+    from your grid in jeSDR, or set it in SETUP > Band plan. It is a simplified guide: your country's
+    rules come first.
 - **RGB LED**: blue = no link, green = linked, red = the radio is transmitting.
 
 ### Operator controls
@@ -183,13 +191,17 @@ the list is empty, it shows the address and whether the feed is registered.
 | SNR | signal-to-noise, dB |
 | DT | time offset, seconds (landscape only) |
 | DF | audio offset, Hz |
-| mode | FT8 or FT4 (landscape only) |
+| mode | FT8 or FT4 (landscape, 400 px and wider screens) |
 | message | the decoded text |
+| distance, bearing | from your grid to the sending station, right-aligned (blue) |
 
 - **Order:** newest decodes are at the top. Thin lines separate the periods.
 - **Colors:** CQ calls are green, and low-confidence decodes are gray.
 - **Buttons:** **Clear** empties the list, **Close** returns to the main screen.
 - **Capacity:** the list keeps the last 40 decodes.
+- **Distance and bearing:** worked out from your grid (jeSDR's MYGRID) and the grid in the message. The
+  display remembers each station's grid from its CQ or reply, so later messages from that station show
+  it too. On narrow screens only the distance is shown, and only when the line has room.
 - **Frequency:** jeSDR's *Tune to mode frequency* option moves to the band's FT8/FT4 frequency when the
   mode changes. With it off, set the frequency yourself, e.g. FREQ → `14.074` MHz.
 - **Clock:** FT8 and FT4 need the radio's clock right to within about a second.
@@ -256,7 +268,7 @@ moved it to another network, find its new address on its SETUP screen.
 Set `WEB_PASSWORD` in `config.h` to require a login (user `admin`). `SCREEN_WEB 0` turns the page off.
 
 ## SETUP screen
-SETUP has two pages. **More** and **Back** in the title bar switch between them, and the title bar
+SETUP has three pages. **More** moves to the next page and **Back** returns to the first, and the title bar
 also shows the display's IP address once it's connected.
 
 | Page | Row | What it does |
@@ -271,7 +283,12 @@ also shows the display's IP address once it's connected.
 | 2 | Waterfall | Turns the TCI IQ stream on or off. TCI stays connected for RIT, XIT and notch |
 | 2 | Span | 48 / 24 / 12 / 6 kHz across the screen |
 | 2 | Flip IQ | Mirrors the spectrum, in case it comes out reversed |
-| 2 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
+| 2 | Peak hold | Off / 1 / 2 / 3 / 5 seconds |
+| 3 | WF black level | -6 to +9 dB: higher makes the waterfall background darker |
+| 3 | WF contrast | Low / Normal / High / Max: higher reaches full color with weaker signals |
+| 3 | Band plan | Off / Auto (region from your grid) / IARU Region 1, 2 or 3 |
+| 3 | Distance | Kilometers or miles in the FT8 decode list |
+| 3 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
 
 Settings and calibration are saved in flash and survive power cycles and firmware updates.
 

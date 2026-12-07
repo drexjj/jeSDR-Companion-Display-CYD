@@ -52,6 +52,16 @@ input[type=checkbox]{width:auto;justify-self:start}
     <option value=48000>48 kHz</option><option value=24000>24 kHz</option>
     <option value=12000>12 kHz</option><option value=6000>6 kHz</option></select></label>
   <label>Flip IQ<input id=iqinv type=checkbox></label>
+  <label>Peak hold<select id=peak><option value=0>Off</option><option value=1>1 s</option>
+    <option value=2>2 s</option><option value=3>3 s</option><option value=4>5 s</option></select></label>
+  <label>Waterfall black level<select id=wfblk><option value=0>-6 dB (brighter)</option><option value=1>-3 dB</option>
+    <option value=2>0 dB</option><option value=3>+3 dB</option><option value=4>+6 dB</option>
+    <option value=5>+9 dB (darker)</option></select></label>
+  <label>Waterfall contrast<select id=wfcon><option value=0>Low</option><option value=1>Normal</option>
+    <option value=2>High</option><option value=3>Max</option></select></label>
+  <label>Band plan<select id=bplan><option value=0>Off</option><option value=1>Auto (from your grid)</option>
+    <option value=2>IARU Region 1</option><option value=3>IARU Region 2</option><option value=4>IARU Region 3</option></select></label>
+  <label>FT8 distances<select id=miles><option value=0>Kilometers</option><option value=1>Miles</option></select></label>
   <h2 style="margin-top:20px">FT8 / FT4 / FT2 macros</h2>
   <div class=hint>Written as <b>LABEL|text</b>, e.g. <b>TNX|TNX 73 GL</b>. {MYCALL} and {MYGRID} are filled in from jeSDR.
   Sent as FT free text, which carries at most 13 characters.</div>
@@ -90,6 +100,7 @@ async function load(){
     $('ssid').value=s.ssid;$('host').value=s.host;$('rot').value=s.rot;
     $('invert').checked=s.invert;$('swaprb').checked=!!s.swaprb;
     document.querySelectorAll('.popt').forEach(e=>{e.style.display=s.panelopts===false?'none':'';});$('wf').checked=s.wf;$('span').value=s.span;$('iqinv').checked=s.iqinv;
+    ['peak','wfblk','wfcon','bplan'].forEach(k=>{if(s[k]!==undefined)$(k).value=s[k];});$('miles').value=s.miles?'1':'0';
     (s.ftm||[]).forEach((m,i)=>{$('ftm'+(i+1)).value=m;});
     $('open').checked=!s.pass_set;$('pass').placeholder=s.pass_set?'leave empty to keep the current one':'no password set';
     $('cal').textContent=s.cal?'custom calibration saved':'default (not calibrated)';
@@ -113,6 +124,7 @@ async function saveSettings(){
   if($('open').checked)f.set('open','1');else if($('pass').value)f.set('pass',$('pass').value);
   f.set('rot',$('rot').value);f.set('invert',$('invert').checked?'1':'0');f.set('swaprb',$('swaprb').checked?'1':'0');f.set('wf',$('wf').checked?'1':'0');
   f.set('span',$('span').value);f.set('iqinv',$('iqinv').checked?'1':'0');
+  ['peak','wfblk','wfcon','bplan','miles'].forEach(k=>f.set(k,$(k).value));
   for(let i=1;i<=4;i++)f.set('ftm'+i,$('ftm'+i).value.trim());
   try{const j=await (await fetch('/api/settings',{method:'POST',body:f})).json();
     $('pass').value='';
