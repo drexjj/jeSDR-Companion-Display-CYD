@@ -96,6 +96,16 @@ Notes on the new boards:
     Amber and purple brackets mark the FT8 and FT4 sub-bands (dial to dial + 3 kHz). The region comes
     from your grid in jeSDR, or set it in SETUP > Band plan. It is a simplified guide: your country's
     rules come first.
+  - **Spots**: callsigns of spotted stations appear along the top of the spectrum, at their frequency.
+    Green = POTA activators, blue = DX cluster, gray = Reverse Beacon Network skimmers. A label dims
+    when the spot is getting old. Tap a label to tune exactly to that spot. When labels would overlap,
+    the extra ones show as a tick only.
+    - **POTA** (SETUP > POTA spots, on by default): the public activator list from api.pota.app, read
+      once a minute and right after a band change.
+    - **Spot cluster** (SETUP > Spot cluster, off by default): VE7CC (DX cluster), RBN CW / RTTY
+      skimmers, RBN digital (FT8 / FT4), or a custom `host:port` set on the web page. The display logs
+      in with your callsign from jeSDR. Cluster spots stay 15 minutes, RBN spots 10.
+    - Spots need the display's Wi-Fi to reach the internet. The web page shows the feed's status.
 - **RGB LED**: blue = no link, green = linked, red = the radio is transmitting.
 
 ### Operator controls
@@ -288,6 +298,8 @@ also shows the display's IP address once it's connected.
 | 3 | WF contrast | Low / Normal / High / Max: higher reaches full color with weaker signals |
 | 3 | Band plan | Off / Auto (region from your grid) / IARU Region 1, 2 or 3 |
 | 3 | Distance | Kilometers or miles in the FT8 decode list |
+| 3 | POTA spots | On / Off: POTA activators on the spectrum |
+| 3 | Spot cluster | Off / VE7CC / RBN CW / RBN digital / Custom (host on the web page) |
 | 3 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
 
 Settings and calibration are saved in flash and survive power cycles and firmware updates.

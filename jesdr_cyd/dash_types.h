@@ -59,6 +59,14 @@ struct Rect { int16_t x, y, w, h; };
 
 struct BpSeg { uint32_t lo, hi; uint8_t kind; };   // band-plan segment, Hz
 
+struct Spot {                    // a station spotted by POTA, a DX cluster or the RBN
+  uint32_t hz;                   // 0 = empty slot
+  char call[12];
+  uint8_t src;                   // SP_POTA, SP_CLUSTER, SP_RBN
+  uint32_t ms;                   // millis() when last heard
+  uint32_t life;                 // how long it stays, ms
+};
+
 struct Layout {
   int16_t W, H;
   Rect band, mode, freq, clock;    // clock.w == 0: clock sits in the status line

@@ -40,6 +40,7 @@
 */
 
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <WiFiUdp.h>
 #include <WebServer.h>
 #include <SPI.h>
@@ -110,6 +111,9 @@ struct Settings {
   uint8_t wfCon = 1;        // waterfall contrast: index into WF_CONTRAST
   uint8_t bandPlan = 1;     // band-plan strip: 0 off, 1 auto (from grid), 2..4 = IARU region 1..3
   bool miles = false;       // FT8 list distances in miles
+  bool pota = true;         // POTA activator spots on the spectrum
+  uint8_t cluster = 0;      // spot cluster: index into CLUSTER_NAME (0 = off)
+  String clusterHost;       // "host:port" for the Custom cluster
   String ftm[4];            // FT8/FT4/FT2 macros, "LABEL|text"
   float cal[6];             // raw -> landscape: lx = c0*rx + c1*ry + c2, ly = c3*rx + c4*ry + c5
 } S;
@@ -130,6 +134,9 @@ void loadSettings() {
   S.wfCon    = prefs.getUChar("wfcon", 1);
   S.bandPlan = prefs.getUChar("bplan", 1);
   S.miles    = prefs.getBool("miles", false);
+  S.pota     = prefs.getBool("pota", true);
+  S.cluster  = prefs.getUChar("cluster", 0);
+  S.clusterHost = prefs.getString("chost", "dxc.nc7j.com:7373");
   S.calValid = prefs.getBytes("cal", S.cal, sizeof(S.cal)) == sizeof(S.cal);
   for (int i = 0; i < 4; i++) {
     char k[6];
@@ -143,6 +150,7 @@ void loadSettings() {
   if (S.wfBlk > 5) S.wfBlk = 2;
   if (S.wfCon > 3) S.wfCon = 1;
   if (S.bandPlan > 4) S.bandPlan = 1;
+  if (S.cluster > 4) S.cluster = 0;
 }
 
 void saveSettings() {
@@ -161,6 +169,9 @@ void saveSettings() {
   prefs.putUChar("wfcon", S.wfCon);
   prefs.putUChar("bplan", S.bandPlan);
   prefs.putBool("miles", S.miles);
+  prefs.putBool("pota", S.pota);
+  prefs.putUChar("cluster", S.cluster);
+  prefs.putString("chost", S.clusterHost);
   for (int i = 0; i < 4; i++) {
     char k[6];
     snprintf(k, sizeof k, "ftm%d", i + 1);
@@ -1696,6 +1707,292 @@ void consoleTask(void*) {
 }
 
 // ============================================================================
+// Spots: POTA activators (api.pota.app) and a DX cluster or Reverse Beacon Network feed,
+// fetched on core 0 and drawn as callsign labels along the top of the spectrum
+// ============================================================================
+enum { SP_POTA = 0, SP_CLUSTER, SP_RBN };
+const int SPOT_MAX = 64;
+Spot spots[SPOT_MAX];
+portMUX_TYPE spotMux = portMUX_INITIALIZER_UNLOCKED;
+char spotStatus[64] = "";
+volatile bool spotRestart = false;            // spot settings changed
+
+const char* const CLUSTER_NAME[] = {"Off", "VE7CC", "RBN CW", "RBN digital", "Custom"};
+const char* const CLUSTER_HOST[] = {"", "dxc.ve7cc.net:23", "telnet.reversebeacon.net:7000",
+                                    "telnet.reversebeacon.net:7001", ""};
+
+String clusterHostPort() { return S.cluster == 4 ? S.clusterHost : String(CLUSTER_HOST[S.cluster]); }
+
+void setSpotStatus(const char* t) {
+  strncpy(spotStatus, t, sizeof spotStatus - 1);
+  spotStatus[sizeof spotStatus - 1] = 0;
+}
+
+// add or refresh a spot; only the stretch of spectrum around the dial is kept
+void spotAdd(uint32_t hz, const char* call, uint8_t src, uint32_t life) {
+  if (!hz || !call[0]) return;
+  uint32_t dial = rig.freq;
+  if (dial && (hz + 300000 < dial || hz > dial + 300000)) return;
+  uint32_t now = millis();
+  portENTER_CRITICAL(&spotMux);
+  int slot = -1;
+  for (int i = 0; i < SPOT_MAX && slot < 0; i++)
+    if (spots[i].hz && !strcmp(spots[i].call, call) && labs((long)spots[i].hz - (long)hz) < 3000) slot = i;
+  for (int i = 0; i < SPOT_MAX && slot < 0; i++)
+    if (!spots[i].hz || now - spots[i].ms > spots[i].life) slot = i;
+  if (slot < 0) {
+    slot = 0;
+    for (int i = 1; i < SPOT_MAX; i++) if (spots[i].ms < spots[slot].ms) slot = i;
+  }
+  Spot& sp = spots[slot];
+  // a POTA spot outranks a cluster or RBN spot of the same station (it carries the park)
+  if (!(sp.hz && sp.src == SP_POTA && src != SP_POTA && !strcmp(sp.call, call))) sp.src = src;
+  sp.hz = hz;
+  strncpy(sp.call, call, sizeof sp.call - 1);
+  sp.call[sizeof sp.call - 1] = 0;
+  sp.ms = now;
+  sp.life = life;
+  portEXIT_CRITICAL(&spotMux);
+}
+
+void spotsClear(int src) {                   // src < 0: all
+  portENTER_CRITICAL(&spotMux);
+  for (auto& sp : spots) if (src < 0 || sp.src == src) sp.hz = 0;
+  portEXIT_CRITICAL(&spotMux);
+}
+
+int spotSnapshot(Spot* out) {
+  uint32_t now = millis();
+  int n = 0;
+  portENTER_CRITICAL(&spotMux);
+  for (auto& sp : spots) if (sp.hz && now - sp.ms <= sp.life) out[n++] = sp;
+  portEXIT_CRITICAL(&spotMux);
+  return n;
+}
+
+// ---- POTA: the public activator list, read as a stream (about 20 KB of JSON) ----
+uint32_t potaDial = 0;
+
+bool potaPoll() {
+  if (ESP.getMaxAllocHeap() < 40000) {          // a TLS session needs about 40 KB in one piece
+    setSpotStatus("POTA: not enough free memory right now");
+    return false;
+  }
+  WiFiClientSecure c;
+  c.setInsecure();                           // public, read-only data
+  c.setTimeout(8);
+  if (!c.connect("api.pota.app", 443)) { setSpotStatus("POTA: can't reach api.pota.app"); return false; }
+  // HTTP/1.0 so the body is not chunked
+  c.print("GET /spot/activator HTTP/1.0\r\nHost: api.pota.app\r\nUser-Agent: jeSDR-Companion-Display\r\n"
+          "Accept: application/json\r\nConnection: close\r\n\r\n");
+  uint32_t t0 = millis();
+  int nl = 0;                                // skip the headers: wait for an empty line
+  while (millis() - t0 < 8000 && nl < 2) {
+    if (!c.available()) { if (!c.connected()) break; vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+    char ch = c.read();
+    if (ch == '\n') nl++;
+    else if (ch != '\r') nl = 0;
+  }
+  char buf[48], key[16] = "", call[12] = "", freq[16] = "";
+  int bl = 0, count = 0;
+  bool inStr = false, esc = false, haveStr = false;
+  while (millis() - t0 < 15000) {
+    if (!c.available()) { if (!c.connected()) break; vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+    char ch = c.read();
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch == '\\') esc = true;
+      else if (ch == '"') { inStr = false; buf[bl] = 0; haveStr = true; }
+      else if (bl < (int)sizeof buf - 1) buf[bl++] = ch;
+      continue;
+    }
+    if (ch == '"') { inStr = true; bl = 0; continue; }
+    if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') continue;
+    if (ch == ':' && haveStr) { strncpy(key, buf, sizeof key - 1); key[sizeof key - 1] = 0; haveStr = false; continue; }
+    if (haveStr) {                           // a string value for the current key
+      if (!strcmp(key, "activator")) { strncpy(call, buf, sizeof call - 1); call[sizeof call - 1] = 0; }
+      else if (!strcmp(key, "frequency")) { strncpy(freq, buf, sizeof freq - 1); freq[sizeof freq - 1] = 0; }
+      haveStr = false;
+    }
+    if (ch == '{') { call[0] = freq[0] = 0; key[0] = 0; }
+    else if (ch == '}') {
+      double khz = atof(freq);
+      if (call[0] && khz > 100) { spotAdd((uint32_t)(khz * 1000 + 0.5), call, SP_POTA, 180000); count++; }
+      call[0] = freq[0] = 0;
+    }
+  }
+  c.stop();
+  char t[48];
+  snprintf(t, sizeof t, "POTA: %d activators on the air", count);
+  setSpotStatus(t);
+  return true;
+}
+
+// ---- DX cluster / RBN: "DX de SPOTTER:  14025.0  JA1ABC   comment   1234Z" ----
+void clusterLine(const char* line, bool rbnFeed) {
+  if (strncmp(line, "DX de ", 6)) return;
+  const char* colon = strchr(line + 6, ':');
+  if (!colon) return;
+  bool rbn = rbnFeed;
+  for (const char* q = line + 6; q < colon; q++) if (q[0] == '-' && q[1] == '#') rbn = true;   // skimmer
+  char* end;
+  double khz = strtod(colon + 1, &end);
+  if (khz < 100 || end == colon + 1) return;
+  while (*end == ' ') end++;
+  char call[12];
+  int k = 0;
+  while (*end && *end != ' ' && k < 11) call[k++] = *end++;
+  call[k] = 0;
+  if (k < 3) return;
+  spotAdd((uint32_t)(khz * 1000 + 0.5), call, rbn ? SP_RBN : SP_CLUSTER, rbn ? 600000 : 900000);
+}
+
+bool containsNoCase(const char* s, const char* w) {
+  for (; *s; s++) {
+    int i = 0;
+    while (w[i] && tolower((unsigned char)s[i]) == w[i]) i++;
+    if (!w[i]) return true;
+  }
+  return false;
+}
+
+void spotTask(void*) {
+  WiFiClient cl;
+  uint32_t lastPota = 0, nextTry = 0, connAt = 0;
+  bool loggedIn = false, online = false;
+  char line[200];
+  int ln = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (WiFi.status() != WL_CONNECTED) { if (online) { cl.stop(); online = false; } continue; }
+    if (spotRestart) {
+      spotRestart = false;
+      if (online) { cl.stop(); online = false; }
+      if (!S.pota) spotsClear(SP_POTA);
+      if (!S.cluster) { spotsClear(SP_CLUSTER); spotsClear(SP_RBN); }
+      lastPota = 0;
+      nextTry = millis();
+      setSpotStatus(S.pota || S.cluster ? "spots: starting" : "spots off");
+    }
+    // POTA once a minute, and soon after a band change
+    if (S.pota && rig.freq) {
+      bool moved = potaDial && labs((long)rig.freq - (long)potaDial) > 300000;
+      if (!lastPota || millis() - lastPota > 60000 || (moved && millis() - lastPota > 10000)) {
+        lastPota = millis();
+        potaDial = rig.freq;
+        potaPoll();
+      }
+    }
+    String hp = clusterHostPort();
+    if (!S.cluster || !hp.length()) { if (online) { cl.stop(); online = false; } continue; }
+    if (!myCall[0]) { setSpotStatus("cluster: waiting for your callsign from jeSDR"); continue; }
+    if (!online || !cl.connected()) {
+      if (online) { cl.stop(); online = false; setSpotStatus("cluster: disconnected, retrying"); nextTry = millis() + 20000; }
+      if ((int32_t)(millis() - nextTry) < 0) continue;
+      int c = hp.lastIndexOf(':');
+      String host = c > 0 ? hp.substring(0, c) : hp;
+      int port = c > 0 ? hp.substring(c + 1).toInt() : 23;
+      char t[64];
+      if (!cl.connect(host.c_str(), port, 5000)) {
+        snprintf(t, sizeof t, "cluster: can't reach %s", host.c_str());
+        setSpotStatus(t);
+        nextTry = millis() + 60000;
+        continue;
+      }
+      online = true;
+      loggedIn = false;
+      connAt = millis();
+      ln = 0;
+      snprintf(t, sizeof t, "cluster: logging in to %s", host.c_str());
+      setSpotStatus(t);
+    }
+    bool rbnFeed = S.cluster == 2 || S.cluster == 3;
+    while (cl.available()) {
+      char ch = cl.read();
+      if (ch == '\r') continue;
+      if (ch == '\n') { line[ln] = 0; clusterLine(line, rbnFeed); ln = 0; continue; }
+      if (ln < (int)sizeof line - 1) line[ln++] = ch;
+      if (!loggedIn && (ch == ':' || ch == '>')) {     // "login:", "Please enter your call:"
+        line[ln] = 0;
+        if (containsNoCase(line, "call") || containsNoCase(line, "login")) {
+          cl.printf("%s\r\n", myCall);
+          loggedIn = true;
+          char t[64];
+          snprintf(t, sizeof t, "cluster: %s, logged in as %s", CLUSTER_NAME[S.cluster], myCall);
+          setSpotStatus(t);
+        }
+      }
+    }
+    if (!loggedIn && millis() - connAt > 6000) {      // no prompt seen: send the call anyway
+      cl.printf("%s\r\n", myCall);
+      loggedIn = true;
+    }
+  }
+}
+
+// labels drawn on the spectrum this frame, for tap-to-tune
+struct SpotHit { int16_t x0, x1, y0, y1; uint32_t hz; };
+SpotHit spotHits[24];
+int spotHitN = 0;
+
+void drawSpots(int W, int sh, float pxHz) {
+  spotHitN = 0;
+  if ((!S.pota && !S.cluster) || !rig.freq) return;
+  static Spot snap[SPOT_MAX];
+  int n = spotSnapshot(snap);
+  if (!n) return;
+  for (int i = 1; i < n; i++) {               // sort by frequency
+    Spot t = snap[i];
+    int j = i - 1;
+    while (j >= 0 && snap[j].hz > t.hz) { snap[j + 1] = snap[j]; j--; }
+    snap[j + 1] = t;
+  }
+  const int rowH = 9, y0 = 10;
+  int rows = constrain((sh - (sh >= 40 ? 26 : 16)) / rowH, 1, 4);   // stay above the band-plan strip
+  int rowEnd[4] = {-99, -99, -99, -99};
+  uint32_t now = millis();
+  sprScope.setTextDatum(TL_DATUM);
+  for (int i = 0; i < n; i++) {
+    const Spot& sp = snap[i];
+    int x = W / 2 + (int)(((double)sp.hz - (double)rig.freq) / pxHz);
+    if (x < 0 || x >= W) continue;
+    bool old = now - sp.ms > sp.life / 2;
+    uint16_t c = sp.src == SP_POTA ? (old ? rgb(40, 120, 70) : rgb(90, 225, 125))
+               : sp.src == SP_CLUSTER ? (old ? rgb(50, 105, 140) : rgb(110, 205, 255))
+                                      : (old ? rgb(95, 100, 110) : rgb(200, 205, 215));
+    int tw = strlen(sp.call) * 6;
+    int lx = x + 2;
+    if (lx + tw > W) lx = x - 1 - tw;        // flip to the left at the right edge
+    int r = 0;
+    while (r < rows && rowEnd[r] >= lx - 3) r++;
+    int y = y0 + (r < rows ? r : rows - 1) * rowH;
+    sprScope.drawFastVLine(x, y, rowH - 1, c);
+    if (r >= rows) continue;                  // no room for the call: tick only
+    sprScope.setTextColor(c);
+    sprScope.drawString(sp.call, lx, y, 1);
+    rowEnd[r] = max(lx + tw, x);
+    if (spotHitN < 24) spotHits[spotHitN++] = {(int16_t)min(lx, x), (int16_t)max(lx + tw, x), (int16_t)y,
+                                               (int16_t)(y + rowH), sp.hz};
+  }
+}
+
+// a tap on or near a spot label tunes to the spot exactly
+bool spotTap(int x, int y) {
+  for (int i = 0; i < spotHitN; i++) {
+    const SpotHit& h = spotHits[i];
+    if (x >= h.x0 - 4 && x <= h.x1 + 4 && y >= h.y0 - 4 && y <= h.y1 + 3) { setFreq(h.hz); return true; }
+  }
+  return false;
+}
+
+void demoSpots() {
+  const struct { uint32_t hz; const char* call; uint8_t src; } D[] = {
+    {14061000, "DG8WA", SP_POTA}, {14065500, "JA1QRZ", SP_RBN}, {14067200, "VK2DEF", SP_CLUSTER},
+    {14075800, "K4SWL", SP_POTA}, {14070400, "EA8ZZ", SP_RBN}, {14078300, "W9XYZ", SP_CLUSTER}};
+  for (auto& d : D) spotAdd(d.hz, d.call, d.src, 3600000);
+}
+
+// ============================================================================
 // Spectrum extras: peak hold, waterfall levels, band plan; FT8 distance and bearing
 // ============================================================================
 const uint8_t PEAK_S[] = {0, 1, 2, 3, 5};             // peak hold time, seconds (0 = off)
@@ -1817,7 +2114,7 @@ void drawBandPlan(int W, int sh, float pxHz) {
       sprScope.drawFastHLine(a, y - 2, b - a + 1, c);
       if (xa >= 0) sprScope.drawFastVLine(xa, y - 4, 3, c);
       if (xb < W) sprScope.drawFastVLine(xb, y - 4, 3, c);
-      if (b - a >= 20 && sh >= 26) {
+      if (b - a >= 20 && sh >= 40) {               // room for text under the spot labels
         sprScope.setTextColor(c);
         sprScope.drawString(m ? "FT4" : "FT8", a + 2, y - 4, 1);
       }
@@ -1984,6 +2281,7 @@ void drawSpectrumPart() {
     }
   }
   drawBandPlan(W, sh, pxHz);
+  drawSpots(W, sh, pxHz);
   for (int y = 0; y < sh; y += 4) sprScope.drawFastVLine(W / 2, y, 2, rig.ptt ? C_RED : C_TEXT);
 
   char lbl[12];
@@ -2651,14 +2949,14 @@ void drawTitleBar(const char* title, const char* left, const char* right) {
 
 // ----- settings list (several pages) -----
 enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_RESET, R_COUNT };
+                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_RESET, R_COUNT };
 // rows shown, in order (color inversion and red/blue swap only exist on SPI panels)
 #if HAL_PANEL_OPTS
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_RESET};
 #else
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_RESET};
 #endif
 const int SETUP_N = sizeof(SETUP_ORDER);
 const int SETUP_PER_PAGE = 6;
@@ -2679,6 +2977,7 @@ const char* setupLabel(int r) {
   static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "Rotation", "Calibrate touch",
                                         "Invert colors", "Swap red/blue", "Waterfall", "Span", "Flip IQ",
                                         "Peak hold", "WF black level", "WF contrast", "Band plan", "Distance",
+                                        "POTA spots", "Spot cluster",
                                         "Reset settings"};
   return LABELS[r];
 }
@@ -2703,6 +3002,8 @@ String setupValue(int r) {
       if (S.bandPlan == 1) return "Auto (Region " + String(regionFromGrid(myGrid)) + ")";
       return "Region " + String(S.bandPlan - 1);
     case R_UNITS: return S.miles ? "Miles" : "Kilometers";
+    case R_POTA:  return S.pota ? "On" : "Off";
+    case R_CLUSTER: return CLUSTER_NAME[S.cluster];
     case R_RESET: return (resetArmedAt && millis() - resetArmedAt < 4000) ? "Tap again" : "";
   }
   return "";
@@ -4096,6 +4397,7 @@ void onMainPress(Target t, int x, int y) {
     }
     case T_SCOPE:
       if (wfMode() && !locked) {                    // tap to tune
+        if (y - L.scoY < L.specH && spotTap(x, y - L.scoY)) break;   // on a spot: its exact frequency
         float off = (x - L.W / 2) * (float)SPANS[S.spanIdx] / L.W;
         uint32_t f = (uint32_t)((int64_t)rig.freq + (int64_t)off);
         setFreq((f + 5) / 10 * 10);
@@ -4162,6 +4464,13 @@ void onSetupPress(int x, int y) {
     case R_WFCON: S.wfCon = (S.wfCon + 1) % 4; drawSetupRow(R_WFCON); break;
     case R_BPLAN: S.bandPlan = (S.bandPlan + 1) % 5; drawSetupRow(R_BPLAN); break;
     case R_UNITS: S.miles = !S.miles; drawSetupRow(R_UNITS); break;
+    case R_POTA:  S.pota = !S.pota; spotRestart = true; drawSetupRow(R_POTA); break;
+    case R_CLUSTER:
+      S.cluster = (S.cluster + 1) % 5;
+      if (S.cluster == 4 && !S.clusterHost.length()) S.cluster = 0;    // Custom needs a host (web page)
+      spotRestart = true;
+      drawSetupRow(R_CLUSTER);
+      break;
     case R_RESET:
       if (resetArmedAt && millis() - resetArmedAt < 4000) resetAllSettings();
       resetArmedAt = millis();
@@ -4397,6 +4706,11 @@ void handleGetSettings() {
   j += ",\"bplan\":" + String(S.bandPlan);
   j += ",\"miles\":";
   j += S.miles ? "true" : "false";
+  j += ",\"pota\":";
+  j += S.pota ? "true" : "false";
+  j += ",\"cluster\":" + String(S.cluster);
+  j += ",\"chost\":\"" + jsonEsc(S.clusterHost) + "\"";
+  j += ",\"spotstatus\":\"" + jsonEsc(String(spotStatus)) + "\"";
   j += ",\"ftm\":[";
   for (int i = 0; i < 4; i++) {
     if (i) j += ",";
@@ -4461,6 +4775,13 @@ void handlePostSettings() {
   if (web.hasArg("wfcon")) S.wfCon    = constrain((int)web.arg("wfcon").toInt(), 0, 3);
   if (web.hasArg("bplan")) S.bandPlan = constrain((int)web.arg("bplan").toInt(), 0, 4);
   if (web.hasArg("miles")) S.miles    = web.arg("miles") == "1";
+  if (web.hasArg("pota") || web.hasArg("cluster") || web.hasArg("chost")) {
+    bool p = web.hasArg("pota") ? web.arg("pota") == "1" : S.pota;
+    int c = web.hasArg("cluster") ? constrain((int)web.arg("cluster").toInt(), 0, 4) : S.cluster;
+    String h = web.hasArg("chost") ? web.arg("chost") : S.clusterHost;
+    h.trim();
+    if (p != S.pota || c != S.cluster || h != S.clusterHost) { S.pota = p; S.cluster = c; S.clusterHost = h; spotRestart = true; }
+  }
   for (int i = 0; i < 4; i++) {
     char k[6];
     snprintf(k, sizeof k, "ftm%d", i + 1);
@@ -4597,7 +4918,7 @@ void setup() {
   for (int i = 0; i < NBANDS; i++) bandMem[i] = BANDS[i].def;
   for (int i = 0; i < HIST; i++) { hist[i] = DB_MIN; histTx[i] = false; }
   for (int i = 0; i < C_COUNT; i++) CTL[i].isFloat = CTL[i].maxV <= 1.0f;
-  if (DEMO_MODE) { demoControls(); strcpy(myCall, "N0CALL"); strcpy(myGrid, "EM15"); }
+  if (DEMO_MODE) { demoControls(); strcpy(myCall, "N0CALL"); strcpy(myGrid, "EM15"); demoSpots(); }
   for (int i = 0; i < FFT_N; i++) win[i] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * i / (FFT_N - 1)));
 
   // escape hatch during the splash:
@@ -4625,6 +4946,7 @@ void setup() {
     startNetwork();
     xTaskCreatePinnedToCore(tciTask, "tci", 6144, nullptr, 1, nullptr, 0);
     xTaskCreatePinnedToCore(consoleTask, "console", 4096, nullptr, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(spotTask, "spots", 12288, nullptr, 1, nullptr, 0);
     uint32_t t1 = millis();
     while (wifiConfigured() && WiFi.status() != WL_CONNECTED && millis() - t1 < 8000) delay(100);
   }
