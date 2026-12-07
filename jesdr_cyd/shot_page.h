@@ -73,6 +73,10 @@ input[type=checkbox]{width:auto;justify-self:start}
   <div class=hint>SWR guard stops any transmission whose SWR stays above the limit. Band guard refuses macros
   and ANSWER outside the band plan of your region.</div>
   <label>FT8 distances<select id=miles><option value=0>Kilometers</option><option value=1>Miles</option></select></label>
+  <h2 style="margin-top:20px">Firmware</h2>
+  <div class=hint id=otast>-</div>
+  <div class=row><button type=button id=otachk onclick="ota('check')">Check for update</button>
+    <button type=button id=otains onclick="ota('install')" style="display:none">Install update</button></div>
   <h2 style="margin-top:20px">FT8 / FT4 / FT2 macros</h2>
   <div class=hint>Written as <b>LABEL|text</b>, e.g. <b>TNX|TNX 73 GL</b>. {MYCALL} and {MYGRID} are filled in from jeSDR.
   Sent as FT free text, which carries at most 13 characters.</div>
@@ -118,6 +122,7 @@ async function load(){
     $('open').checked=!s.pass_set;$('pass').placeholder=s.pass_set?'leave empty to keep the current one':'no password set';
     $('cal').textContent=s.cal?'custom calibration saved':'default (not calibrated)';
     $('board').textContent=s.board+' - v'+s.version+' - '+s.ip;
+    otaShow(s.ota,s.version);
   }catch(e){msg('Could not read the settings',true);}
 }
 async function scan(){
@@ -146,6 +151,17 @@ async function saveSettings(){
     else{msg('Saved.');load();}
   }catch(e){msg('Saving failed',true);}
 }
+const OTA_TXT=['','checking...','up to date','update available','','installing - the display restarts when done'];
+function otaShow(o,v){if(!o)return;
+  if(!o.supported){$('otast').textContent='v'+v+': this build updates over USB only (use the web flasher).';
+    $('otachk').style.display='none';$('otains').style.display='none';return;}
+  let t='Installed v'+v+'. ';
+  if(o.state==3)t+='v'+o.remote+' is available.';else if(o.state==4)t+=o.msg;else t+=OTA_TXT[o.state]||'';
+  $('otast').textContent=t;$('otains').style.display=o.state==3?'':'none';}
+async function ota(a){
+  if(a=='install'&&!confirm('Install the update now? The display downloads it and restarts.'))return;
+  try{const r=await fetch('/api/ota',{method:'POST',body:new URLSearchParams({action:a})});
+    msg(await r.text(),!r.ok);setTimeout(load,a=='check'?4000:1000);}catch(e){msg('Failed',true);}}
 async function calibrate(){try{await fetch('/api/calibrate',{method:'POST'});
   msg('Calibration started: press the center of each target on the display.');}catch(e){msg('Failed',true);}}
 async function resetAll(){

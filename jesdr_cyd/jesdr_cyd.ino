@@ -41,6 +41,9 @@
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <HTTPUpdate.h>
+#include <esp_ota_ops.h>
 #include <WiFiUdp.h>
 #include <WebServer.h>
 #include <SPI.h>
@@ -127,6 +130,11 @@ extern uint32_t guardAt;
 extern volatile int heardN;
 extern volatile bool heardWant, heardDirty;
 extern uint32_t heardAt;
+extern volatile uint32_t spotGen;
+extern volatile int otaState;
+enum { OTA_IDLE, OTA_CHECKING, OTA_CURRENT, OTA_AVAIL, OTA_FAIL, OTA_RUNNING };
+extern MemChan mem[];
+extern int memEditIdx;
 #define PSKR_MIN_GAP 300000UL                 // PSK Reporter asks for at most one query per 5 minutes
 const float SWR_LIMIT[] = {0, 2.0f, 2.5f, 3.0f};   // SWR guard settings (0 = off)
 
@@ -334,7 +342,7 @@ bool dCtl = true, dPanel = false, scopeRepaint = false;
 // ============================================================================
 enum CtlId { C_VOL, C_IFG, C_AGC, C_FILTER, C_NR, C_NB, C_NOTCH, C_SQL, C_DRIVE,
              C_MIC, C_COMP, C_MON, C_SPLIT, C_RIT, C_XIT, C_WPM, C_CWDEC, C_FT8, C_MACRO, C_ZERO, C_HEARD,
-             C_COUNT };
+             C_MEM, C_SPOTS, C_COUNT };
 
 Ctl CTL[C_COUNT] = {
   //  label     kind       name             min    max    step   unit
@@ -359,6 +367,8 @@ Ctl CTL[C_COUNT] = {
   {"MACRO",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"ZERO",    K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"HEARD",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
+  {"MEMORY",  K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
+  {"SPOTS",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
 };
 
 // control pages; the CW set is used in CW / CWR
@@ -368,20 +378,23 @@ const Page PAGES_STD[] = {
   {"DSP", {C_NR, C_NB, C_NOTCH, C_SQL}},
   {"TX",  {C_MACRO, C_DRIVE, C_MIC, C_COMP}},
   {"VFO", {C_SPLIT, C_RIT, C_XIT, C_MON}},
+  {"MORE", {C_MEM, C_SPOTS, C_HEARD, C_FT8}},
 };
 const Page PAGES_CW[] = {
   {"RX",  {C_MACRO, C_VOL, C_IFG, C_FILTER}},
   {"CW",  {C_CWDEC, C_ZERO, C_WPM, C_RIT}},
   {"DSP", {C_NR, C_NB, C_NOTCH, C_AGC}},
   {"TX",  {C_DRIVE, C_MON, C_XIT, C_SPLIT}},
+  {"MORE", {C_MEM, C_SPOTS, C_HEARD, C_FT8}},
 };
 const Page PAGES_DIG[] = {
   {"RX",  {C_FT8, C_MACRO, C_VOL, C_IFG}},
   {"DSP", {C_NR, C_NB, C_NOTCH, C_SQL}},
   {"TX",  {C_HEARD, C_DRIVE, C_COMP, C_MON}},
   {"VFO", {C_SPLIT, C_RIT, C_XIT, C_AGC}},
+  {"MORE", {C_MEM, C_SPOTS, C_HEARD, C_MACRO}},
 };
-const int NPAGES = 4;
+const int NPAGES = 5;
 int pageIdx = 0;
 int hitIdx = 0;
 int panelCtl = -1;               // control shown in the adjust panel, -1 = closed
@@ -1297,6 +1310,8 @@ String ctlValue(int id, bool longForm) {
         return String(b);
       }
       if (id == C_HEARD) return heardN ? String(heardN) : String("MAP");
+      if (id == C_MEM) return "LIST";
+      if (id == C_SPOTS) return String(spotCount());
       return ft8Count ? String(ft8Count) : String("--");
     case K_OFFSET: {
       if (!c.on && !longForm) return "OFF";
@@ -1450,6 +1465,8 @@ void ctlTap(int id) {
     case K_ACTION:                                  // FT8 decode list / macros / map / zero-beat
       if (id == C_MACRO) showMacros();
       else if (id == C_HEARD) showHeard();
+      else if (id == C_MEM) showMem();
+      else if (id == C_SPOTS) showSpotList();
       else if (id == C_ZERO) { zeroBeat(); dCtl = true; }
       else showDecodes();
       return;
@@ -1761,7 +1778,9 @@ void setSpotStatus(const char* t) {
 }
 
 // add or refresh a spot; only the stretch of spectrum around the dial is kept
-void spotAdd(uint32_t hz, const char* call, uint8_t src, uint32_t life) {
+volatile uint32_t spotGen = 0;               // changes whenever the spot list does
+
+void spotAdd(uint32_t hz, const char* call, uint8_t src, uint32_t life, const char* mode, const char* info) {
   if (!hz || !call[0]) return;
   uint32_t dial = rig.freq;
   if (dial && (hz + 300000 < dial || hz > dial + 300000)) return;
@@ -1784,13 +1803,26 @@ void spotAdd(uint32_t hz, const char* call, uint8_t src, uint32_t life) {
   sp.call[sizeof sp.call - 1] = 0;
   sp.ms = now;
   sp.life = life;
+  if (mode && *mode) { strncpy(sp.mode, mode, sizeof sp.mode - 1); sp.mode[sizeof sp.mode - 1] = 0; }
+  else if (src != SP_POTA || !sp.mode[0]) sp.mode[0] = 0;
+  if (info && *info) { strncpy(sp.info, info, sizeof sp.info - 1); sp.info[sizeof sp.info - 1] = 0; }
+  else if (src != SP_POTA) sp.info[0] = 0;
   portEXIT_CRITICAL(&spotMux);
+  spotGen++;
+}
+
+int spotCount() {
+  uint32_t now = millis();
+  int n = 0;
+  for (auto& sp : spots) if (sp.hz && now - sp.ms <= sp.life) n++;
+  return n;
 }
 
 void spotsClear(int src) {                   // src < 0: all
   portENTER_CRITICAL(&spotMux);
   for (auto& sp : spots) if (src < 0 || sp.src == src) sp.hz = 0;
   portEXIT_CRITICAL(&spotMux);
+  spotGen++;
 }
 
 int spotSnapshot(Spot* out) {
@@ -1825,7 +1857,7 @@ bool potaPoll() {
     if (ch == '\n') nl++;
     else if (ch != '\r') nl = 0;
   }
-  char buf[48], key[16] = "", call[12] = "", freq[16] = "";
+  char buf[48], key[16] = "", call[12] = "", freq[16] = "", pmode[8] = "", ref[12] = "";
   int bl = 0, count = 0;
   bool inStr = false, esc = false, haveStr = false;
   while (millis() - t0 < 15000) {
@@ -1844,13 +1876,15 @@ bool potaPoll() {
     if (haveStr) {                           // a string value for the current key
       if (!strcmp(key, "activator")) { strncpy(call, buf, sizeof call - 1); call[sizeof call - 1] = 0; }
       else if (!strcmp(key, "frequency")) { strncpy(freq, buf, sizeof freq - 1); freq[sizeof freq - 1] = 0; }
+      else if (!strcmp(key, "mode")) { strncpy(pmode, buf, sizeof pmode - 1); pmode[sizeof pmode - 1] = 0; }
+      else if (!strcmp(key, "reference")) { strncpy(ref, buf, sizeof ref - 1); ref[sizeof ref - 1] = 0; }
       haveStr = false;
     }
-    if (ch == '{') { call[0] = freq[0] = 0; key[0] = 0; }
+    if (ch == '{') { call[0] = freq[0] = pmode[0] = ref[0] = 0; key[0] = 0; }
     else if (ch == '}') {
       double khz = atof(freq);
-      if (call[0] && khz > 100) { spotAdd((uint32_t)(khz * 1000 + 0.5), call, SP_POTA, 180000); count++; }
-      call[0] = freq[0] = 0;
+      if (call[0] && khz > 100) { spotAdd((uint32_t)(khz * 1000 + 0.5), call, SP_POTA, 180000, pmode, ref); count++; }
+      call[0] = freq[0] = pmode[0] = ref[0] = 0;
     }
   }
   c.stop();
@@ -1887,7 +1921,30 @@ void clusterLine(const char* line, bool rbnFeed) {
     rbnHeardMe(spotter, khz, snr);
     return;
   }
-  spotAdd((uint32_t)(khz * 1000 + 0.5), call, rbn ? SP_RBN : SP_CLUSTER, rbn ? 600000 : 900000);
+  // RBN: "CW    24 dB  28 WPM  CQ"; cluster: free comment
+  while (*end == ' ') end++;
+  char mode[6] = "", info[12] = "";
+  if (rbn) {
+    int m = 0;
+    while (end[m] && end[m] != ' ' && m < 5) { mode[m] = end[m]; m++; }
+    mode[m] = 0;
+    const char* db = strstr(end, " dB");
+    if (db) {
+      const char* q = db;
+      while (q > end && (isdigit(q[-1]) || q[-1] == '-')) q--;
+      snprintf(info, sizeof info, "%d dB", atoi(q));
+    }
+  } else {
+    int m = 0;
+    while (end[m] && m < 11 && !(end[m] == ' ' && end[m + 1] == ' ')) { info[m] = end[m]; m++; }
+    info[m] = 0;
+    if (!strncasecmp(info, "FT8", 3) || !strncasecmp(info, "FT4", 3) || !strncasecmp(info, "CW", 2)) {
+      int k2 = 0;
+      while (info[k2] && info[k2] != ' ' && k2 < 5) { mode[k2] = toupper(info[k2]); k2++; }
+      mode[k2] = 0;
+    }
+  }
+  spotAdd((uint32_t)(khz * 1000 + 0.5), call, rbn ? SP_RBN : SP_CLUSTER, rbn ? 600000 : 900000, mode, info);
 }
 
 bool containsNoCase(const char* s, const char* w) {
@@ -1907,7 +1964,9 @@ void spotTask(void*) {
   int ln = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(20));
+    if (otaState == OTA_RUNNING) { if (online) { cl.stop(); online = false; } continue; }   // updating
     if (WiFi.status() != WL_CONNECTED) { if (online) { cl.stop(); online = false; } continue; }
+    otaPollCheck();
     if (spotRestart) {
       spotRestart = false;
       if (online) { cl.stop(); online = false; }
@@ -2172,10 +2231,12 @@ bool spotTap(int x, int y) {
 }
 
 void demoSpots() {
-  const struct { uint32_t hz; const char* call; uint8_t src; } D[] = {
-    {14061000, "DG8WA", SP_POTA}, {14065500, "JA1QRZ", SP_RBN}, {14067200, "VK2DEF", SP_CLUSTER},
-    {14075800, "K4SWL", SP_POTA}, {14070400, "EA8ZZ", SP_RBN}, {14078300, "W9XYZ", SP_CLUSTER}};
-  for (auto& d : D) spotAdd(d.hz, d.call, d.src, 3600000);
+  const struct { uint32_t hz; const char* call; uint8_t src; const char* mode; const char* info; } D[] = {
+    {14061000, "DG8WA", SP_POTA, "CW", "DE-0603"}, {14065500, "JA1QRZ", SP_RBN, "CW", "21 dB"},
+    {14067200, "VK2DEF", SP_CLUSTER, "", "CQ DX"}, {14075800, "K4SWL", SP_POTA, "FT8", "US-2843"},
+    {14070400, "EA8ZZ", SP_RBN, "CW", "12 dB"}, {14078300, "W9XYZ", SP_CLUSTER, "FT8", "FT8 -12dB"},
+    {14244000, "N0POT", SP_POTA, "SSB", "US-1234"}, {14025500, "VP8XYZ", SP_CLUSTER, "CW", "UP 1"}};
+  for (auto& d : D) spotAdd(d.hz, d.call, d.src, 3600000, d.mode, d.info);
 }
 
 // ============================================================================
@@ -2738,6 +2799,7 @@ void drawSub() {
 
   // status badges (a TX guard warning comes first so it always fits)
   if (guardAt) x = drawBadge(x, y, guardMsg, C_RED, limit);
+  if (otaState == OTA_AVAIL) x = drawBadge(x, y, "UPDATE", C_GREEN, limit);
   char b[20];
   snprintf(b, sizeof b, "STEP %s", stepShort(tuneStep).c_str());
   x = drawBadge(x, y, b, C_ACCENT, limit);
@@ -3136,14 +3198,14 @@ void drawTitleBar(const char* title, const char* left, const char* right) {
 
 // ----- settings list (several pages) -----
 enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_RESET, R_COUNT };
+                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_FW, R_RESET, R_COUNT };
 // rows shown, in order (color inversion and red/blue swap only exist on SPI panels)
 #if HAL_PANEL_OPTS
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_FW, R_RESET};
 #else
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_FW, R_RESET};
 #endif
 const int SETUP_N = sizeof(SETUP_ORDER);
 const int SETUP_PER_PAGE = 6;
@@ -3164,7 +3226,7 @@ const char* setupLabel(int r) {
   static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "Rotation", "Calibrate touch",
                                         "Invert colors", "Swap red/blue", "Waterfall", "Span", "Flip IQ",
                                         "Peak hold", "WF black level", "WF contrast", "Band plan", "Distance",
-                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard",
+                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard", "Firmware",
                                         "Reset settings"};
   return LABELS[r];
 }
@@ -3198,6 +3260,7 @@ String setupValue(int r) {
       return String(b);
     }
     case R_BGUARD: return S.bandGuard ? "On" : "Off";
+    case R_FW:     return otaRowText();
     case R_RESET: return (resetArmedAt && millis() - resetArmedAt < 4000) ? "Tap again" : "";
   }
   return "";
@@ -3406,6 +3469,7 @@ void showKeyboard(KeyTarget target, const String& title, const String& initial) 
 void keyboardDone(bool ok) {
   if (!ok) {
     if (kbTarget == KT_DXCALL || kbTarget == KT_RST || kbTarget == KT_MTEXT || kbTarget == KT_FTMACRO) showMacros();
+    else if (kbTarget == KT_MEMNAME) showMem();
     else showSetup();
     return;
   }
@@ -3445,6 +3509,14 @@ void keyboardDone(bool ok) {
     case KT_MTEXT:
       if (kbText.length()) macroSendText(kbText.c_str());
       showMacros();
+      return;
+    case KT_MEMNAME:
+      if (memEditIdx >= 0 && kbText.length()) {
+        strncpy(mem[memEditIdx].name, kbText.c_str(), sizeof mem[0].name - 1);
+        mem[memEditIdx].name[sizeof mem[0].name - 1] = 0;
+        saveMems();
+      }
+      showMem();
       return;
   }
   showSetup();
@@ -4794,6 +4866,420 @@ void demoHeard() {
 }
 
 // ============================================================================
+// Memory channels: 24 frequency + mode memories kept on the display
+// ============================================================================
+const int MEM_N = 24, MEM_PER_PAGE = 12, MEM_BOT_H = 34;
+MemChan mem[MEM_N];
+int memPage = 0;
+int memAction = 0;                            // 0 recall, 1 store, 2 rename, 3 delete
+int memEditIdx = -1;
+
+void loadMems() {
+  prefs.begin("jesdr", true);
+  size_t n = prefs.getBytes("mem", mem, sizeof mem);
+  prefs.end();
+  if (n != sizeof mem) memset(mem, 0, sizeof mem);
+  for (auto& m : mem) { m.mode[sizeof m.mode - 1] = 0; m.name[sizeof m.name - 1] = 0; }
+}
+
+void saveMems() {
+  prefs.begin("jesdr", false);
+  prefs.putBytes("mem", mem, sizeof mem);
+  prefs.end();
+}
+
+const char* bandName(uint32_t hz) {
+  for (int i = 0; i < NBANDS; i++) if (hz >= BANDS[i].lo && hz <= BANDS[i].hi) return BANDS[i].name;
+  return nullptr;
+}
+
+String khzText(uint32_t hz) {                // 14074000 -> "14074.0" (kHz)
+  char b[16];
+  snprintf(b, sizeof b, "%lu.%lu", (unsigned long)(hz / 1000), (unsigned long)(hz % 1000 / 100));
+  return String(b);
+}
+
+Rect memCell(int i) {
+  int cols = L.portrait ? 2 : 4, rows = L.portrait ? 6 : 3;
+  int top = TITLE_H + 4, bot = L.H - MEM_BOT_H - 4;
+  int cw = (L.W - 4) / cols, ch = (bot - top) / rows;
+  Rect r = {(int16_t)(2 + (i % cols) * cw + 1), (int16_t)(top + (i / cols) * ch + 1), (int16_t)(cw - 2), (int16_t)(ch - 2)};
+  return r;
+}
+
+Rect memBtn(int k) {                          // STORE, RENAME, DELETE, page
+  int w = (L.W - 10) / 4;
+  Rect r = {(int16_t)(2 + k * (w + 2)), (int16_t)(L.H - MEM_BOT_H), (int16_t)w, (int16_t)(MEM_BOT_H - 2)};
+  return r;
+}
+
+void drawMem() {
+  tft.fillScreen(C_BG);
+  static const char* HINT[4] = {"tap a memory to tune it", "tap a slot to store %s", "tap a memory to rename it",
+                                "tap a memory to delete it"};
+  char hint[64];
+  snprintf(hint, sizeof hint, HINT[memAction], (khzText(rig.freq) + " " + curMode()).c_str());
+  drawTitleBar("Memories", "Close", nullptr);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(memAction ? C_AMBER : C_DIM, C_PANEL);
+  tft.drawString(fitText(hint, L.W - 150, 1), L.W / 2, 27, 1);
+  for (int i = 0; i < MEM_PER_PAGE; i++) {
+    int idx = memPage * MEM_PER_PAGE + i;
+    const MemChan& m = mem[idx];
+    Rect r = memCell(i);
+    bool cur = m.hz && m.hz == rig.freq;
+    tft.fillRoundRect(r.x, r.y, r.w, r.h, 6, m.hz ? C_PANEL : C_BG);
+    uint16_t edge = memAction == 1 ? C_AMBER : (memAction == 3 && m.hz ? C_RED : (cur ? C_GREEN : C_EDGE));
+    tft.drawRoundRect(r.x, r.y, r.w, r.h, 6, edge);
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(C_DIM, m.hz ? C_PANEL : C_BG);
+    tft.drawString(String(idx + 1), r.x + 4, r.y + 3, 1);
+    tft.setTextDatum(MC_DATUM);
+    if (!m.hz) {
+      tft.setTextColor(C_EDGE, C_BG);
+      tft.drawString("empty", r.x + r.w / 2, r.y + r.h / 2, 1);
+      continue;
+    }
+    tft.setTextColor(C_TEXT, C_PANEL);
+    tft.drawString(fitText(m.name, r.w - 8, 2), r.x + r.w / 2, r.y + r.h / 2 - 7, 2);
+    tft.setTextColor(C_ACCENT, C_PANEL);
+    tft.drawString(fitText(khzText(m.hz) + " " + m.mode, r.w - 6, 1), r.x + r.w / 2, r.y + r.h / 2 + 10, 1);
+  }
+  static const char* BL[3] = {"STORE", "RENAME", "DELETE"};
+  for (int k = 0; k < 4; k++) {
+    Rect b = memBtn(k);
+    bool on = k < 3 && memAction == k + 1;
+    uint16_t col = k == 2 ? C_RED : C_ACCENT;
+    tft.fillRoundRect(b.x, b.y, b.w, b.h, 5, on ? col : C_PANEL);
+    tft.drawRoundRect(b.x, b.y, b.w, b.h, 5, col);
+    tft.setTextColor(on ? C_BG : col, on ? col : C_PANEL);
+    char t[12];
+    if (k < 3) snprintf(t, sizeof t, "%s", BL[k]);
+    else snprintf(t, sizeof t, "PAGE %d/2", memPage + 1);
+    tft.drawString(t, b.x + b.w / 2, b.y + b.h / 2, b.w >= 70 ? 2 : 1);
+  }
+}
+
+void showMem() {
+  screen = SCR_MEM;
+  panelCtl = -1;
+  drawMem();
+}
+
+void onMemPress(int x, int y) {
+  if (y < TITLE_H) { if (x < 72) { memAction = 0; showMain(); } return; }
+  for (int k = 0; k < 4; k++) {
+    if (!inRect(x, y, memBtn(k))) continue;
+    if (k == 3) memPage ^= 1;
+    else memAction = memAction == k + 1 ? 0 : k + 1;
+    drawMem();
+    return;
+  }
+  for (int i = 0; i < MEM_PER_PAGE; i++) {
+    if (!inRect(x, y, memCell(i))) continue;
+    int idx = memPage * MEM_PER_PAGE + i;
+    MemChan& m = mem[idx];
+    switch (memAction) {
+      case 0:                                  // recall
+        if (!m.hz || locked) return;
+        setFreq(m.hz);
+        if (m.mode[0] && strcmp(m.mode, curMode())) setMode(m.mode);
+        showMain();
+        return;
+      case 1: {                                // store the current frequency and mode
+        if (!rig.freq) return;
+        m.hz = rig.freq;
+        strncpy(m.mode, curMode(), sizeof m.mode - 1);
+        m.mode[sizeof m.mode - 1] = 0;
+        const char* b = bandName(m.hz);
+        char def[14];
+        snprintf(def, sizeof def, "%s %s", b ? b : "", m.mode);
+        strncpy(m.name, b ? def : khzText(m.hz).c_str(), sizeof m.name - 1);
+        m.name[sizeof m.name - 1] = 0;
+        saveMems();
+        memAction = 0;
+        memEditIdx = idx;
+        showKeyboard(KT_MEMNAME, "Name for memory " + String(idx + 1) + " (up to 13 characters)", m.name);
+        return;
+      }
+      case 2:
+        if (!m.hz) return;
+        memEditIdx = idx;
+        showKeyboard(KT_MEMNAME, "Name for memory " + String(idx + 1) + " (up to 13 characters)", m.name);
+        return;
+      case 3:
+        if (!m.hz) return;
+        m.hz = 0;
+        m.name[0] = m.mode[0] = 0;
+        saveMems();
+        drawMem();
+        return;
+    }
+  }
+}
+
+// ============================================================================
+// Spot list: every current spot near the band, tap one to tune (and set its mode)
+// ============================================================================
+const int SPL_BOT_H = 34, SPL_ROW_H = 20;
+int splPage = 0;
+bool splByAge = false;
+uint32_t splGen = 0, splDrawn = 0;
+Spot splRows[SPOT_MAX];
+int splN = 0;
+
+int splPerPage() { return max(1, (L.H - TITLE_H - SPL_BOT_H - 6) / SPL_ROW_H); }
+
+Rect splBtn(int k) {                          // prev, next
+  int w = L.portrait ? 56 : 70;
+  Rect r = {(int16_t)(k ? L.W - w - 2 : 2), (int16_t)(L.H - SPL_BOT_H), (int16_t)w, (int16_t)(SPL_BOT_H - 2)};
+  return r;
+}
+
+uint16_t spotColor(uint8_t src) {
+  return src == SP_POTA ? rgb(90, 225, 125) : (src == SP_CLUSTER ? rgb(110, 205, 255) : rgb(200, 205, 215));
+}
+
+void drawSpotList() {
+  splDrawn = millis();
+  splGen = spotGen;
+  splN = spotSnapshot(splRows);
+  for (int i = 1; i < splN; i++) {            // sort: by frequency, or newest first
+    Spot t = splRows[i];
+    int j = i - 1;
+    while (j >= 0 && (splByAge ? splRows[j].ms < t.ms : splRows[j].hz > t.hz)) { splRows[j + 1] = splRows[j]; j--; }
+    splRows[j + 1] = t;
+  }
+  int per = splPerPage(), pages = max(1, (splN + per - 1) / per);
+  if (splPage >= pages) splPage = pages - 1;
+  tft.fillScreen(C_BG);
+  drawTitleBar("Spots", "Close", splByAge ? "By freq" : "Newest");
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_DIM, C_PANEL);
+  tft.drawString(fitText(splByAge ? "newest first" : "by frequency", L.W - 150, 1), L.W / 2, 27, 1);
+  int top = TITLE_H + 4;
+  if (!splN) {
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString(!S.pota && !S.cluster ? "Spots are off: SETUP > POTA spots / Spot cluster"
+                                         : "No spots near this band yet", L.W / 2, (top + L.H - SPL_BOT_H) / 2, 1);
+  }
+  uint32_t now = millis();
+  bool wide = L.W >= 300;
+  for (int r = 0; r < per; r++) {
+    int i = splPage * per + r;
+    if (i >= splN) break;
+    const Spot& sp = splRows[i];
+    int y = top + r * SPL_ROW_H;
+    if (r & 1) tft.fillRect(0, y, L.W, SPL_ROW_H, C_PANEL);
+    uint16_t bg = (r & 1) ? C_PANEL : C_BG;
+    int cy = y + SPL_ROW_H / 2;
+    char f[16];
+    snprintf(f, sizeof f, "%lu.%lu", (unsigned long)(sp.hz / 1000), (unsigned long)(sp.hz % 1000 / 100));
+    tft.setTextDatum(ML_DATUM);
+    tft.setTextColor(sp.hz == rig.freq ? C_GREEN : C_TEXT, bg);
+    tft.drawString(f, 4, cy, 2);
+    tft.setTextColor(spotColor(sp.src), bg);
+    tft.drawString(sp.call, wide ? 76 : 66, cy, 2);
+    char extra[24];
+    bool dup = sp.mode[0] && !strncasecmp(sp.info, sp.mode, strlen(sp.mode));   // "FT8 -12dB" already says FT8
+    if (dup) snprintf(extra, sizeof extra, "%s", sp.info);
+    else snprintf(extra, sizeof extra, "%s%s%s", sp.mode, sp.mode[0] && sp.info[0] ? " " : "", sp.info);
+    int ex = wide ? 170 : 150;
+    char age[8];
+    uint32_t mins = (now - sp.ms) / 60000;
+    snprintf(age, sizeof age, "%lum", (unsigned long)mins);
+    int aw = textW(tft, age, 1) + 6;
+    tft.setTextColor(C_DIM, bg);
+    tft.drawString(fitText(extra, L.W - ex - aw - 4, 1), ex, cy, 1);
+    tft.setTextDatum(MR_DATUM);
+    tft.drawString(age, L.W - 4, cy, 1);
+  }
+  for (int k = 0; k < 2; k++) {
+    Rect b = splBtn(k);
+    bool en = k ? splPage < pages - 1 : splPage > 0;
+    tft.fillRoundRect(b.x, b.y, b.w, b.h, 5, C_PANEL);
+    tft.drawRoundRect(b.x, b.y, b.w, b.h, 5, en ? C_ACCENT : C_GRID);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(en ? C_ACCENT : C_EDGE, C_PANEL);
+    tft.drawString(k ? "NEXT" : "PREV", b.x + b.w / 2, b.y + b.h / 2, 2);
+  }
+  char t[48];
+  snprintf(t, sizeof t, "%d spots   page %d/%d", splN, splPage + 1, pages);
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString(t, L.W / 2, L.H - SPL_BOT_H / 2 - 1, 1);
+}
+
+void showSpotList() {
+  screen = SCR_SPOTS;
+  panelCtl = -1;
+  splPage = 0;
+  drawSpotList();
+}
+
+// jeSDR mode for a spot's mode text, or nullptr to leave the mode alone
+const char* spotModeFor(const Spot& sp) {
+  const char* m = sp.mode;
+  if (!strcasecmp(m, "CW")) return "CW";
+  if (!strcasecmp(m, "SSB") || !strcasecmp(m, "USB") || !strcasecmp(m, "LSB")) return sp.hz < 10000000 ? "LSB" : "USB";
+  if (!strcasecmp(m, "FT8")) return "FT8";
+  if (!strcasecmp(m, "FT4")) return "FT4";
+  if (!strcasecmp(m, "AM")) return "AM";
+  return nullptr;
+}
+
+void onSpotListPress(int x, int y) {
+  if (y < TITLE_H) {
+    if (x < 72) showMain();
+    else if (x > L.W - 72) { splByAge = !splByAge; splPage = 0; drawSpotList(); }
+    return;
+  }
+  for (int k = 0; k < 2; k++) {
+    if (!inRect(x, y, splBtn(k))) continue;
+    int per = splPerPage(), pages = max(1, (splN + per - 1) / per);
+    if (k && splPage < pages - 1) splPage++;
+    if (!k && splPage > 0) splPage--;
+    drawSpotList();
+    return;
+  }
+  int r = (y - TITLE_H - 4) / SPL_ROW_H, i = splPage * splPerPage() + r;
+  if (r < 0 || r >= splPerPage() || i >= splN || locked) return;
+  const Spot& sp = splRows[i];
+  setFreq(sp.hz);
+  const char* m = spotModeFor(sp);
+  if (m && strcmp(m, curMode())) setMode(m);
+  showMain();
+}
+
+// ============================================================================
+// Over-the-air updates from the GitHub Pages site (OTA_BASE in config.h)
+// ============================================================================
+volatile int otaState = OTA_IDLE;
+char otaRemote[32] = "";
+char otaMsg[48] = "";
+volatile bool otaCheckReq = false, otaInstallReq = false, otaDirty = false;
+uint32_t otaArmedAt = 0;
+uint32_t wifiUpAt = 0;
+
+bool otaSupported() { return PIOENV[0] && esp_ota_get_next_update_partition(nullptr) != nullptr; }
+
+void otaSetState(int st, const char* msg) {
+  otaState = st;
+  if (msg) { strncpy(otaMsg, msg, sizeof otaMsg - 1); otaMsg[sizeof otaMsg - 1] = 0; }
+  otaDirty = true;
+}
+
+// runs on core 0 (spot task): asked for, or once about a minute after Wi-Fi comes up
+void otaPollCheck() {
+  static bool autoDone = false;
+  if (!wifiUpAt) wifiUpAt = millis();
+  bool autoNow = !autoDone && millis() - wifiUpAt > 60000;
+  if (!otaCheckReq && !autoNow) return;
+  autoDone = true;
+  otaCheckReq = false;
+  if (!otaSupported() || otaState == OTA_RUNNING) return;
+  if (ESP.getMaxAllocHeap() < 40000) { otaSetState(OTA_FAIL, "not enough free memory, try again"); return; }
+  otaSetState(OTA_CHECKING, "checking...");
+  WiFiClientSecure c;
+  c.setInsecure();
+  HTTPClient http;
+  http.setTimeout(10000);
+  if (!http.begin(c, OTA_BASE "version.json")) { otaSetState(OTA_FAIL, "can't reach the update site"); return; }
+  int code = http.GET();
+  if (code != 200) {
+    http.end();
+    char t[48];
+    snprintf(t, sizeof t, "update site answered %d", code);
+    otaSetState(OTA_FAIL, t);
+    return;
+  }
+  String body = http.getString();
+  http.end();
+  int v = body.indexOf("\"version\"");
+  int q1 = v >= 0 ? body.indexOf('"', body.indexOf(':', v) + 1) : -1;
+  int q2 = q1 >= 0 ? body.indexOf('"', q1 + 1) : -1;
+  if (q2 < 0) { otaSetState(OTA_FAIL, "no version on the update site"); return; }
+  String remote = body.substring(q1 + 1, q2);
+  if (body.indexOf(String("\"env\": \"") + PIOENV + "\"") < 0) {
+    otaSetState(OTA_FAIL, "this board isn't on the update site");
+    return;
+  }
+  strncpy(otaRemote, remote.c_str(), sizeof otaRemote - 1);
+  otaRemote[sizeof otaRemote - 1] = 0;
+  if (remote == FW_VERSION) otaSetState(OTA_CURRENT, "up to date");
+  else otaSetState(OTA_AVAIL, "update available");
+}
+
+void otaDrawProgress(int pct, const char* line) {
+  int w = L.W - 40, x = 20, y = L.H / 2;
+  tft.fillRect(x, y - 30, w, 22, C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_TEXT, C_BG);
+  tft.drawString(line, L.W / 2, y - 18, 2);
+  tft.drawRoundRect(x, y, w, 18, 4, C_ACCENT);
+  if (pct > 0) tft.fillRoundRect(x + 2, y + 2, (w - 4) * pct / 100, 14, 3, C_ACCENT);
+}
+
+// runs in loop(): blocks while downloading, then restarts on success
+void otaInstall() {
+  if (otaState != OTA_AVAIL) return;
+  otaSetState(OTA_RUNNING, "installing");
+  screen = SCR_OTA;
+  bool wfWas = S.wf;
+  S.wf = false;                                 // stop the IQ stream to free memory and bandwidth
+  updateIqWanted();
+  tft.fillScreen(C_BG);
+  drawTitleBar("Firmware update", nullptr, nullptr);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_DIM, C_BG);
+  char t[64];
+  snprintf(t, sizeof t, "v%s  ->  v%s", FW_VERSION, otaRemote);
+  tft.drawString(t, L.W / 2, TITLE_H + 24, 2);
+  tft.drawString("Keep the display powered", L.W / 2, L.H - 30, 1);
+  otaDrawProgress(0, "downloading");
+  delay(300);
+  WiFiClientSecure c;
+  c.setInsecure();
+  c.setTimeout(20);
+  httpUpdate.rebootOnUpdate(false);
+  httpUpdate.onProgress([](int cur, int total) {
+    static int last = -1;
+    int pct = total > 0 ? (int)((int64_t)cur * 100 / total) : 0;
+    if (pct != last) { last = pct; char b[24]; snprintf(b, sizeof b, "installing %d%%", pct); otaDrawProgress(pct, b); }
+  });
+  String url = String(OTA_BASE) + "jesdr-cyd-" + PIOENV + "-ota.bin";
+  t_httpUpdate_return r = httpUpdate.update(c, url);
+  if (r == HTTP_UPDATE_OK) {
+    otaDrawProgress(100, "done, restarting");
+    delay(1500);
+    ESP.restart();
+  }
+  snprintf(t, sizeof t, "failed: %s", httpUpdate.getLastErrorString().c_str());
+  otaSetState(OTA_FAIL, t);
+  otaDrawProgress(0, "update failed");
+  tft.setTextColor(C_AMBER, C_BG);
+  tft.drawString(fitText(t, L.W - 10, 1), L.W / 2, L.H / 2 + 34, 1);
+  delay(3000);
+  S.wf = wfWas;
+  updateIqWanted();
+  showSetup();
+}
+
+String otaRowText() {
+  String v = String("v") + FW_VERSION;
+  if (!otaSupported()) return v + " (USB updates)";
+  switch (otaState) {
+    case OTA_CHECKING: return v + "  checking...";
+    case OTA_CURRENT:  return v + "  up to date";
+    case OTA_AVAIL:
+      if (otaArmedAt && millis() - otaArmedAt < 5000) return "tap again: install v" + String(otaRemote);
+      return "update to v" + String(otaRemote);
+    case OTA_FAIL:     return String(otaMsg);
+    case OTA_RUNNING:  return "installing...";
+  }
+  return v + "  tap to check";
+}
+
+// ============================================================================
 // Touch
 // ============================================================================
 bool readTouch(int& x, int& y) {
@@ -4964,6 +5450,14 @@ void onSetupPress(int x, int y) {
     case R_POTA:  S.pota = !S.pota; spotRestart = true; drawSetupRow(R_POTA); break;
     case R_SWRMAX: S.swrMax = (S.swrMax + 1) % 4; drawSetupRow(R_SWRMAX); break;
     case R_BGUARD: S.bandGuard = !S.bandGuard; drawSetupRow(R_BGUARD); break;
+    case R_FW:
+      if (!otaSupported() || otaState == OTA_CHECKING || otaState == OTA_RUNNING) break;
+      if (otaState == OTA_AVAIL) {
+        if (otaArmedAt && millis() - otaArmedAt < 5000) { otaArmedAt = 0; otaInstallReq = true; }
+        else otaArmedAt = millis();
+      } else if (WiFi.status() == WL_CONNECTED) otaCheckReq = true;
+      drawSetupRow(R_FW);
+      break;
     case R_CLUSTER:
       S.cluster = (S.cluster + 1) % 5;
       if (S.cluster == 4 && !S.clusterHost.length()) S.cluster = 0;    // Custom needs a host (web page)
@@ -5055,6 +5549,8 @@ void handleTouch() {
         case SCR_DECODES: onDecodesPress(x, y); break;
         case SCR_MACROS:  onMacrosPress(x, y); break;
         case SCR_HEARD:   onHeardPress(x, y); break;
+        case SCR_MEM:     onMemPress(x, y); break;
+        case SCR_SPOTS:   onSpotListPress(x, y); break;
       }
     } else if (screen == SCR_CAL && calStep >= 4 && y > TITLE_H) {
       tft.fillCircle(x, y, 2, C_ACCENT);              // touch test: draw while dragging
@@ -5173,6 +5669,8 @@ void redrawCurrentScreen() {
     case SCR_DECODES: showDecodes(); break;
     case SCR_MACROS:  showMacros(); break;
     case SCR_HEARD:   showHeard(); break;
+    case SCR_MEM:     showMem(); break;
+    case SCR_SPOTS:   showSpotList(); break;
     default:          showMain(); break;
   }
 }
@@ -5215,6 +5713,10 @@ void handleGetSettings() {
   j += ",\"swrmax\":" + String(S.swrMax);
   j += ",\"bguard\":";
   j += S.bandGuard ? "true" : "false";
+  j += ",\"ota\":{\"supported\":";
+  j += otaSupported() ? "true" : "false";
+  j += ",\"state\":" + String(otaState) + ",\"remote\":\"" + jsonEsc(String(otaRemote)) + "\",\"msg\":\"" +
+       jsonEsc(String(otaMsg)) + "\"}";
   j += ",\"ftm\":[";
   for (int i = 0; i < 4; i++) {
     if (i) j += ",";
@@ -5339,6 +5841,19 @@ void resetAllSettings() {
   ESP.restart();
 }
 
+void handleOta() {
+  String a = web.arg("action");
+  if (!otaSupported()) { web.send(400, "text/plain", "This build updates over USB only"); return; }
+  if (a == "check") { otaCheckReq = true; web.send(200, "text/plain", "checking"); return; }
+  if (a == "install") {
+    if (otaState != OTA_AVAIL) { web.send(409, "text/plain", "No update available; check first"); return; }
+    otaInstallReq = true;
+    web.send(200, "text/plain", "installing");
+    return;
+  }
+  web.send(400, "text/plain", "action must be check or install");
+}
+
 void handleReset() {
   if (!webAuth()) return;
   if (web.arg("confirm") != "yes") { web.send(400, "application/json", "{\"ok\":false}"); return; }
@@ -5389,6 +5904,7 @@ void pollWeb() {
     web.on("/api/settings", HTTP_POST, handlePostSettings);
     web.on("/api/scan", handleScan);
     web.on("/api/calibrate", HTTP_POST, handleCalibrate);
+    web.on("/api/ota", HTTP_POST, handleOta);
     web.on("/api/reset", HTTP_POST, handleReset);
     webRoutes = true;
   }
@@ -5416,6 +5932,7 @@ void setup() {
   setLed(false, false, true);
 
   loadSettings();
+  loadMems();
 
   halBegin();                                       // panel, backlight and touch (display_hal.h)
   applyRotation();
@@ -5495,6 +6012,9 @@ void loop() {
   if (screen == SCR_MAIN || screen == SCR_MACROS || screen == SCR_DECODES || screen == SCR_HEARD) pollRig();
   swrGuardPoll();
   if (screen == SCR_HEARD && heardDirty) drawHeard();
+  if (screen == SCR_SPOTS && spotGen != splGen && millis() - splDrawn > 2000) drawSpotList();
+  if (otaDirty) { otaDirty = false; dSub = true; if (screen == SCR_SETUP) drawSetupRow(R_FW); }
+  if (otaInstallReq) { otaInstallReq = false; otaInstall(); }
 
   // waterfall lines
   if (DEMO_MODE) {

@@ -5,7 +5,8 @@
 
 Copies web/ into the output folder, copies each board's .pio/build/<env>/merged.bin
 to firmware/jesdr-cyd-<env>.bin and writes an ESP Web Tools manifest per board,
-plus firmware/version.json for the page.
+plus firmware/version.json for the page. The app-only firmware.bin goes to
+firmware/jesdr-cyd-<env>-ota.bin for over-the-air updates from the display.
 """
 import datetime
 import json
@@ -51,6 +52,9 @@ def main():
             continue
         name = "jesdr-cyd-%s.bin" % env
         shutil.copyfile(src, os.path.join(fw, name))
+        app = os.path.join(root, ".pio", "build", env, "firmware.bin")
+        if os.path.isfile(app):
+            shutil.copyfile(app, os.path.join(fw, "jesdr-cyd-%s-ota.bin" % env))
         manifest = {
             "name": "jeSDR Companion Display - " + label,
             "version": version,

@@ -79,3 +79,12 @@
 // #define BOARD_CROWPANEL7     // Elecrow CrowPanel Advance 7.0" (ESP32-S3, 800x480 RGB, GT911)
 // #define BOARD_TAB5           // M5Stack Tab5 (ESP32-P4, 1280x720 MIPI-DSI)
 #include "boards.h"
+
+// ---- Over-the-air updates -------------------------------------------------------------
+// The display checks OTA_BASE/version.json and installs OTA_BASE/jesdr-cyd-<env>-ota.bin,
+// which the GitHub Actions workflow publishes with the web flasher. PlatformIO passes the
+// environment name; Arduino IDE builds have none and update over USB only.
+#ifndef PIOENV
+#define PIOENV ""
+#endif
+#define OTA_BASE "https://drexjj.github.io/jeSDR-Companion-Display-CYD/firmware/"
