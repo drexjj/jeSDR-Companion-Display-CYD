@@ -133,6 +133,8 @@ extern volatile bool heardWant, heardDirty;
 extern uint32_t heardAt;
 extern volatile uint32_t spotGen;
 extern volatile int otaState;
+volatile bool otaCheckReq = false, otaInstallReq = false, otaDirty = false;
+bool otaAutoTried = false;
 bool tlsBegin(const char* who);
 void tlsEnd();
 enum { OTA_IDLE, OTA_CHECKING, OTA_CURRENT, OTA_AVAIL, OTA_FAIL, OTA_RUNNING };
@@ -1245,7 +1247,8 @@ const Page* curPages() { return isCwMode() ? PAGES_CW : (isDigMode() ? PAGES_DIG
 int ft8Count = 0;                // decodes in the list (filled by the WSJT-X UDP listener)
 bool ft8Unseen = false;          // new decodes since the list was last opened
 bool scopeReset = false;
-void updateIqWanted() { iqWanted = S.wf || cwOn; }
+bool iqPaused = false;                    // true while an update needs the memory and bandwidth
+void updateIqWanted() { iqWanted = (S.wf || cwOn) && !iqPaused; }
 int cwWpm() { return (int)lroundf(1200.0f / (cwDitBlocks * CW_BLOCK_MS)); }
 
 bool rigHas(const String& list, const char* name) {
@@ -1857,8 +1860,32 @@ void memReport(const char* what) {
                 (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getMinFreeHeap());
 }
 
-// core 0: get room for a TLS session; false = not enough memory, don't try
+// Only one HTTPS session at a time: two would never fit on the boards without PSRAM.
+portMUX_TYPE tlsMux = portMUX_INITIALIZER_UNLOCKED;
+bool tlsBusy = false;
+
+bool tlsTryLock(uint32_t waitMs) {
+  uint32_t t0 = millis();
+  for (;;) {
+    bool got = false;
+    portENTER_CRITICAL(&tlsMux);
+    if (!tlsBusy) { tlsBusy = true; got = true; }
+    portEXIT_CRITICAL(&tlsMux);
+    if (got) return true;
+    if (millis() - t0 >= waitMs) return false;
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+
+void tlsUnlock() {
+  portENTER_CRITICAL(&tlsMux);
+  tlsBusy = false;
+  portEXIT_CRITICAL(&tlsMux);
+}
+
+// core 0: get room for a TLS session; false = busy or not enough memory, don't try
 bool tlsBegin(const char* who) {
+  if (!tlsTryLock(0)) return false;
   if (LOWMEM_BOARD && !halSpritePsram()) {
     spriteLoanReq = true;
     for (int i = 0; i < 100 && !spriteLoaned; i++) vTaskDelay(pdMS_TO_TICKS(20));
@@ -1870,27 +1897,47 @@ bool tlsBegin(const char* who) {
   return false;
 }
 
-void tlsEnd() { spriteLoanReq = false; }
+void tlsEnd() {
+  spriteLoanReq = false;
+  tlsUnlock();
+}
 
-// core 1, from loop(): hand the sprites over and take them back
+// core 1, from loop(): hand the sprites over, and rebuild any sprite that is missing (after a
+// loan or an update check) as soon as there is memory for it. The screen draws the frequency
+// and meter directly meanwhile.
 void spriteLoanPoll() {
-  if (spriteLoanReq && !spriteLoaned) {
-    sprFreq.deleteSprite();
-    sprMeter.deleteSprite();
-    spriteLoaned = true;
-  } else if (!spriteLoanReq && spriteLoaned) {
-    static uint32_t tryAt = 0;                 // the screen draws directly meanwhile
-    if (millis() - tryAt < 500) return;
-    tryAt = millis();
-    bool ok = sprFreq.createSprite(L.freq.w, L.freq.h);
-    ok = sprMeter.createSprite(L.W, L.mtrH) && ok;
-    if (ok) {
-      spriteLoaned = false;
-      if (screen == SCR_MAIN) dHeader = dMeter = true;
-    } else {                                   // heap still busy: try again shortly
+  if (spriteLoanReq) {
+    if (!spriteLoaned) {
       sprFreq.deleteSprite();
       sprMeter.deleteSprite();
+      spriteLoaned = true;
     }
+    return;
+  }
+  spriteLoaned = false;
+  if (otaState == OTA_RUNNING) return;
+  static uint32_t tryAt = 0;
+  bool missS = !sprScope.getBuffer(), missF = !sprFreq.getBuffer(), missM = !sprMeter.getBuffer();
+  if (!(missS || missF || missM) || millis() - tryAt < 500) return;
+  tryAt = millis();
+  if (missS && sprScope.createSprite(L.W, L.scoH)) { scopeReset = true; dScope = true; }   // biggest first
+  if (missF && sprFreq.createSprite(L.freq.w, L.freq.h)) dHeader = true;
+  if (missM && sprMeter.createSprite(L.W, L.mtrH)) dMeter = true;
+}
+
+// core 1: free everything the main screen holds (sprites, IQ stream) for an update, and back
+void updateMemory(bool give) {
+  if (give) {
+    iqPaused = true;
+    updateIqWanted();
+    delay(400);                                 // let the IQ stream wind down
+    sprFreq.deleteSprite();
+    sprMeter.deleteSprite();
+    sprScope.deleteSprite();
+  } else {
+    iqPaused = false;
+    updateIqWanted();
+    dHeader = dMeter = dScope = true;           // spriteLoanPoll() rebuilds the sprites
   }
 }
 
@@ -2624,6 +2671,7 @@ void drawSpectrumPart() {
 
 // new waterfall row in rowDb[] (dB per pixel, NAN = outside the IQ bandwidth)
 void wfLine() {
+  if (!sprScope.getBuffer()) return;          // memory lent out; it comes back shortly
   const int W = L.W;
   float sum = 0; int n = 0;
   for (int x = 0; x < W; x++) if (!isnan(rowDb[x])) { sum += rowDb[x]; n++; }
@@ -2955,6 +3003,7 @@ void drawMeter() {
 }
 
 void drawHistoryScope() {
+  if (!sprScope.getBuffer()) return;
   const int W = L.W, H = L.scoH;
   sprScope.fillSprite(C_BG);
   sprScope.drawRect(0, 0, W, H, C_EDGE);
@@ -3029,6 +3078,7 @@ void drawHistoryScope() {
 }
 
 void drawScope() {
+  if (!sprScope.getBuffer()) return;
   if (wfMode()) {
     // the waterfall draws itself line by line; here we only reset the area
     sprScope.fillSprite(C_BG);
@@ -3194,7 +3244,7 @@ void redrawMain() {
     bool wm = wfMode();
     if (!wm) drawHistoryScope();
     else if (lastWfMode != wm || scopeReset) drawScope();
-    else if (scopeRepaint) sprScope.pushSprite(0, L.scoY);
+    else if (scopeRepaint && sprScope.getBuffer()) sprScope.pushSprite(0, L.scoY);
     dScope = scopeRepaint = scopeReset = false;
   }
   if (dCtl)    { drawCtlRow(); dCtl = false; }
@@ -3380,6 +3430,7 @@ void drawSetupRow(int r) {
 
 void showSetup() {
   screen = SCR_SETUP;
+  if (otaLowMem() && !otaAutoTried && otaState == OTA_IDLE && WiFi.status() == WL_CONNECTED) otaCheckReq = true;
   tft.fillScreen(C_BG);
   drawTitleBar("", "Done", setupPage == SETUP_PAGES - 1 ? "Back" : "More");
   drawSetupStatus();
@@ -5234,7 +5285,6 @@ void onSpotListPress(int x, int y) {
 volatile int otaState = OTA_IDLE;
 char otaRemote[32] = "";
 char otaMsg[48] = "";
-volatile bool otaCheckReq = false, otaInstallReq = false, otaDirty = false;
 uint32_t otaArmedAt = 0;
 uint32_t wifiUpAt = 0;
 
@@ -5247,9 +5297,12 @@ void otaSetState(int st, const char* msg) {
 }
 
 // runs on core 0 (spot task): asked for, or once about a minute after Wi-Fi comes up
+bool otaLowMem() { return LOWMEM_BOARD && !halSpritePsram(); }
+
 void otaPollCheck() {
   static bool autoDone = false;
   if (!wifiUpAt) wifiUpAt = millis();
+  if (otaLowMem()) return;                      // checked from loop() instead: see otaCheckLowMem()
   bool autoNow = !autoDone && millis() - wifiUpAt > 60000;
   if (!otaCheckReq && !autoNow) return;
   autoDone = true;
@@ -5259,6 +5312,24 @@ void otaPollCheck() {
   if (!tlsBegin("update check")) { otaSetState(OTA_FAIL, "not enough free memory, try again"); return; }
   otaFetchVersion();
   tlsEnd();
+}
+
+// Boards without PSRAM: HTTPS only fits with the main screen's memory released, so the check
+// runs in loop() while SETUP is showing (automatically the first time SETUP opens).
+
+void otaCheckLowMem() {
+  otaCheckReq = false;
+  otaAutoTried = true;
+  if (!otaSupported() || otaState == OTA_RUNNING || WiFi.status() != WL_CONNECTED) return;
+  otaSetState(OTA_CHECKING, "checking...");
+  if (screen == SCR_SETUP) drawSetupRow(R_FW);
+  if (!tlsTryLock(10000)) { otaSetState(OTA_FAIL, "busy, try again"); return; }
+  updateMemory(true);
+  memReport("update check");
+  if (ESP.getFreeHeap() >= TLS_MIN_FREE && ESP.getMaxAllocHeap() >= TLS_MIN_BLOCK) otaFetchVersion();
+  else otaSetState(OTA_FAIL, "not enough free memory, try again");
+  updateMemory(false);
+  tlsUnlock();
 }
 
 void otaFetchVersion() {
@@ -5307,9 +5378,6 @@ void otaInstall() {
   if (otaState != OTA_AVAIL) return;
   otaSetState(OTA_RUNNING, "installing");
   screen = SCR_OTA;
-  bool wfWas = S.wf;
-  S.wf = false;                                 // stop the IQ stream to free memory and bandwidth
-  updateIqWanted();
   tft.fillScreen(C_BG);
   drawTitleBar("Firmware update", nullptr, nullptr);
   tft.setTextDatum(MC_DATUM);
@@ -5319,10 +5387,8 @@ void otaInstall() {
   tft.drawString(t, L.W / 2, TITLE_H + 24, 2);
   tft.drawString("Keep the display powered", L.W / 2, L.H - 30, 1);
   otaDrawProgress(0, "downloading");
-  delay(500);                                   // let the IQ stream wind down
-  sprFreq.deleteSprite();                       // the main screen isn't showing: give its memory to TLS
-  sprMeter.deleteSprite();
-  sprScope.deleteSprite();
+  tlsTryLock(15000);                            // let a spot request that's under way finish
+  updateMemory(true);                           // the main screen isn't showing: give its memory to TLS
   memReport("update install");
   WiFiClientSecure c;
   c.setInsecure();
@@ -5346,9 +5412,8 @@ void otaInstall() {
   tft.setTextColor(C_AMBER, C_BG);
   tft.drawString(fitText(t, L.W - 10, 1), L.W / 2, L.H / 2 + 34, 1);
   delay(3000);
-  allocSprites();
-  S.wf = wfWas;
-  updateIqWanted();
+  updateMemory(false);
+  tlsUnlock();
   showSetup();
 }
 
@@ -6113,6 +6178,7 @@ void loop() {
   if (screen == SCR_HEARD && heardDirty) drawHeard();
   if (screen == SCR_SPOTS && spotGen != splGen && millis() - splDrawn > 2000) drawSpotList();
   if (otaDirty) { otaDirty = false; dSub = true; if (screen == SCR_SETUP) drawSetupRow(R_FW); }
+  if (otaCheckReq && otaLowMem()) otaCheckLowMem();
   if (otaInstallReq) { otaInstallReq = false; otaInstall(); }
 
   // waterfall lines
