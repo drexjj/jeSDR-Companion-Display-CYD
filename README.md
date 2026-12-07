@@ -123,11 +123,24 @@ Notes on the new boards:
   space below the map. With the spot cluster set to an RBN feed, CW skimmers that heard you are listed
   with their dB. PSK Reporter asks clients to query no more than every 5 minutes, so **Update** respects
   that, and the map refreshes itself every 5 minutes while open.
+- **Memories**: 24 channels (two pages of 12) of frequency, mode and name, kept on the display.
+  Open them with **MEMORY** on the MORE page. Tap a memory to tune it (the mode follows). **STORE**, then
+  a slot, saves the current frequency and mode and offers a name ("20m FT8" by default); **RENAME** and
+  **DELETE** work the same way. The memory you are on has a green edge.
+- **Spot list**: every POTA, cluster and RBN spot within 300 kHz of the dial, with its frequency, call
+  (green POTA, blue cluster, gray RBN), mode, park or signal report, and age. **SPOTS** on the MORE page
+  opens it; the tile shows how many spots there are. Sort by frequency or newest first. Tapping a row
+  tunes to it and sets the mode when the spot names one (CW, SSB as LSB/USB by band, FT8, FT4, AM).
+- **Over-the-air updates**: about a minute after Wi-Fi connects, the display checks the web flasher
+  site for a newer release, and a green **UPDATE** badge appears in the status line when there is one.
+  Install it from SETUP > Firmware (tap to check, tap twice to install) or from the web page. The display
+  downloads its own `jesdr-cyd-<board>-ota.bin`, shows the progress, and restarts. Settings, memories and
+  the calibration are kept. Builds from the Arduino IDE update over USB only.
 - **RGB LED**: blue = no link, green = linked, red = the radio is transmitting.
 
 ### Operator controls
 Tap **PAGE** to move between pages of four controls. In CW and CWR, a CW page replaces VFO
-and comes second.
+and comes second. Every mode ends with a **MORE** page: MEMORY · SPOTS · HEARD, plus FT8 or MACRO.
 
 | Page | Controls |
 |---|---|
@@ -283,6 +296,7 @@ Everything on the SETUP screen can also be changed from the web page at `http://
 - **Display:** rotation and color inversion.
 - **FT macros:** M1–M4 for FT8, FT4 and FT2.
 - **Waterfall:** on/off, span and Flip IQ.
+- **Firmware:** the installed version, **Check for update** and **Install update**.
 - **Calibrate touch:** starts the calibration on the display itself; follow the targets there.
 - **Reset all settings:** asks for confirmation first.
 
@@ -319,6 +333,7 @@ also shows the display's IP address once it's connected.
 | 3 | Spot cluster | Off / VE7CC / RBN CW / RBN digital / Custom (host on the web page) |
 | 3 | SWR guard | Off / stop above 2.0, 2.5 or 3.0 |
 | 4 | Band guard | On / Off: refuse macros outside the band plan |
+| 4 | Firmware | Shows the version; tap to check for an update, tap twice to install one |
 | 4 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
 
 Settings and calibration are saved in flash and survive power cycles and firmware updates.
@@ -354,6 +369,14 @@ esptool --chip esp32 write-flash 0x0 jesdr-cyd-esp32-32e.bin
 (use `--chip esp32s3` or `--chip esp32p4` for those boards), or with Espressif's browser tool at
 https://espressif.github.io/esptool-js/ (address `0x0`).
 
+`jesdr-cyd-<board>-ota.bin` is the app alone, used by the display's over-the-air update. Don't flash it
+at `0x0`.
+
+### Updating from a version without over-the-air updates
+The ESP32 boards (everything except the Freenove S3, CrowPanel and Tab5) switched to a flash layout with
+two app slots. Update them once more by USB with the web flasher; after that they can update themselves.
+Your settings stay unless you choose to erase the device.
+
 ## Build from source
 
 ### PlatformIO (recommended)
@@ -369,7 +392,7 @@ https://espressif.github.io/esptool-js/ (address `0x0`).
 1. Install the **esp32** boards package by Espressif, version **3.x** (3.3 or newer), plus the libraries
    **LovyanGFX** (lovyan03) and **XPT2046_Touchscreen** (Paul Stoffregen).
 2. Uncomment your board in `jesdr_cyd/config.h`.
-3. Choose the board type: "ESP32 Dev Module" (ESP32 boards; Partition Scheme "Huge APP"),
+3. Choose the board type: "ESP32 Dev Module" (ESP32 boards; Partition Scheme "Minimal SPIFFS (1.9MB APP with OTA)"),
    "ESP32S3 Dev Module" with OPI PSRAM and 16 MB flash (Freenove S3, CrowPanel), or "M5Stack Tab5".
    On the Freenove S3 boards also set "USB CDC On Boot: Enabled". Then upload.
 
