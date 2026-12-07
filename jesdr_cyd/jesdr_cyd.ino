@@ -75,20 +75,52 @@ Preferences prefs;
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
-const uint16_t C_BG      = rgb(11, 15, 20);
-const uint16_t C_PANEL   = rgb(22, 29, 38);
-const uint16_t C_EDGE    = rgb(44, 56, 70);
-const uint16_t C_GRID    = rgb(30, 40, 52);
-const uint16_t C_TEXT    = rgb(230, 237, 243);
-const uint16_t C_DIM     = rgb(125, 138, 153);
-const uint16_t C_ACCENT  = rgb(79, 195, 247);
-const uint16_t C_GREEN   = rgb(63, 185, 80);
-const uint16_t C_AMBER   = rgb(240, 180, 41);
-const uint16_t C_RED     = rgb(248, 81, 73);
-const uint16_t C_TXBG    = rgb(90, 20, 20);
-const uint16_t C_PASS    = rgb(20, 44, 66);
-const uint16_t C_SPECFIL = rgb(16, 52, 76);
-const uint16_t C_KEY     = rgb(30, 39, 50);
+// The theme colors are variables: SETUP > Night theme swaps in a red set that keeps night vision.
+uint16_t C_BG      = rgb(11, 15, 20);
+uint16_t C_PANEL   = rgb(22, 29, 38);
+uint16_t C_EDGE    = rgb(44, 56, 70);
+uint16_t C_GRID    = rgb(30, 40, 52);
+uint16_t C_TEXT    = rgb(230, 237, 243);
+uint16_t C_DIM     = rgb(125, 138, 153);
+uint16_t C_ACCENT  = rgb(79, 195, 247);
+uint16_t C_GREEN   = rgb(63, 185, 80);
+uint16_t C_AMBER   = rgb(240, 180, 41);
+uint16_t C_RED     = rgb(248, 81, 73);
+uint16_t C_TXBG    = rgb(90, 20, 20);
+uint16_t C_PASS    = rgb(20, 44, 66);
+uint16_t C_SPECFIL = rgb(16, 52, 76);
+uint16_t C_KEY     = rgb(30, 39, 50);
+bool nightTheme = false;
+
+void applyTheme(bool night) {
+  nightTheme = night;
+  struct { uint16_t* c; uint16_t day, night; } T[] = {
+    {&C_BG,      rgb(11, 15, 20),    rgb(10, 2, 2)},
+    {&C_PANEL,   rgb(22, 29, 38),    rgb(28, 6, 5)},
+    {&C_EDGE,    rgb(44, 56, 70),    rgb(74, 18, 12)},
+    {&C_GRID,    rgb(30, 40, 52),    rgb(42, 10, 8)},
+    {&C_TEXT,    rgb(230, 237, 243), rgb(255, 112, 80)},
+    {&C_DIM,     rgb(125, 138, 153), rgb(150, 52, 38)},
+    {&C_ACCENT,  rgb(79, 195, 247),  rgb(255, 84, 44)},
+    {&C_GREEN,   rgb(63, 185, 80),   rgb(214, 124, 32)},
+    {&C_AMBER,   rgb(240, 180, 41),  rgb(255, 160, 44)},
+    {&C_RED,     rgb(248, 81, 73),   rgb(255, 36, 28)},
+    {&C_TXBG,    rgb(90, 20, 20),    rgb(92, 10, 4)},
+    {&C_PASS,    rgb(20, 44, 66),    rgb(52, 12, 8)},
+    {&C_SPECFIL, rgb(16, 52, 76),    rgb(62, 14, 8)},
+    {&C_KEY,     rgb(30, 39, 50),    rgb(36, 8, 6)},
+  };
+  for (auto& t : T) *t.c = night ? t.night : t.day;
+}
+
+// A fixed color as the current theme shows it: unchanged by day, a red of the same brightness
+// at night (band plan, spot labels and other colors that aren't theme colors).
+uint16_t th(uint16_t c) {
+  if (!nightTheme) return c;
+  int r = (c >> 8) & 0xF8, g = (c >> 3) & 0xFC, b = (c << 3) & 0xF8;
+  int lum = (r * 77 + g * 150 + b * 29) >> 8;
+  return rgb(lum, lum * 3 / 10, lum * 3 / 20);
+}
 
 // ============================================================================
 // Settings (NVS)
@@ -121,6 +153,10 @@ struct Settings {
   String clusterHost;       // "host:port" for the Custom cluster
   uint8_t swrMax = 3;       // SWR guard: index into SWR_LIMIT (0 = off)
   bool bandGuard = true;    // refuse to transmit outside the band plan
+  uint8_t bright = 0;       // backlight: index into BRIGHT_PCT
+  uint8_t dim = 0;          // dim after: index into DIM_MIN (0 = never)
+  bool night = false;       // red night theme
+  bool solar = true;        // solar and band conditions from hamqsl.com
   String ftm[4];            // FT8/FT4/FT2 macros, "LABEL|text"
   float cal[6];             // raw -> landscape: lx = c0*rx + c1*ry + c2, ly = c3*rx + c4*ry + c5
 } S;
@@ -133,6 +169,10 @@ extern volatile bool heardWant, heardDirty;
 extern uint32_t heardAt;
 extern volatile uint32_t spotGen;
 extern volatile int otaState;
+const uint8_t BRIGHT_PCT[] = {100, 75, 50, 25};
+const uint8_t DIM_MIN[] = {0, 1, 2, 5, 10, 30};
+extern volatile bool solarWant, solarDirty;
+uint32_t solarAt = 0, solarRetry = 0;          // last hamqsl.com fetch; next retry after a failure
 volatile bool otaCheckReq = false, otaInstallReq = false, otaDirty = false;
 bool tlsBegin(const char* who);
 void tlsEnd();
@@ -163,6 +203,10 @@ void loadSettings() {
   S.clusterHost = prefs.getString("chost", "dxc.nc7j.com:7373");
   S.swrMax   = prefs.getUChar("swrmax", 3);
   S.bandGuard = prefs.getBool("bguard", true);
+  S.bright    = min((int)prefs.getUChar("bright", 0), 3);
+  S.dim       = min((int)prefs.getUChar("dim", 0), 5);
+  S.night     = prefs.getBool("night", false);
+  S.solar     = prefs.getBool("solar", true);
   S.calValid = prefs.getBytes("cal", S.cal, sizeof(S.cal)) == sizeof(S.cal);
   for (int i = 0; i < 4; i++) {
     char k[6];
@@ -201,6 +245,10 @@ void saveSettings() {
   prefs.putString("chost", S.clusterHost);
   prefs.putUChar("swrmax", S.swrMax);
   prefs.putBool("bguard", S.bandGuard);
+  prefs.putUChar("bright", S.bright);
+  prefs.putUChar("dim", S.dim);
+  prefs.putBool("night", S.night);
+  prefs.putBool("solar", S.solar);
   for (int i = 0; i < 4; i++) {
     char k[6];
     snprintf(k, sizeof k, "ftm%d", i + 1);
@@ -488,7 +536,8 @@ uint16_t lerp565(uint16_t a, uint16_t b, float t) {
 // waterfall color ramp: black -> dark blue -> cyan -> yellow -> red
 uint16_t heat(float t) {
   t = constrain(t, 0.0f, 1.0f);
-  const uint16_t c0 = rgb(4, 8, 20), c1 = rgb(16, 50, 110), c2 = rgb(40, 180, 230), c3 = rgb(245, 215, 60), c4 = rgb(250, 60, 50);
+  uint16_t c0 = rgb(4, 8, 20), c1 = rgb(16, 50, 110), c2 = rgb(40, 180, 230), c3 = rgb(245, 215, 60), c4 = rgb(250, 60, 50);
+  if (nightTheme) { c0 = rgb(6, 0, 0); c1 = rgb(64, 6, 4); c2 = rgb(170, 30, 12); c3 = rgb(255, 120, 24); c4 = rgb(255, 210, 110); }
   if (t < 0.25f) return lerp565(c0, c1, t / 0.25f);
   if (t < 0.55f) return lerp565(c1, c2, (t - 0.25f) / 0.30f);
   if (t < 0.80f) return lerp565(c2, c3, (t - 0.55f) / 0.25f);
@@ -2160,6 +2209,14 @@ void spotTask(void*) {
         setHeardStatus(t);
       }
     }
+    // solar and band conditions: every 30 minutes, or when asked
+    if (S.solar && (solarWant || !solarAt || millis() - solarAt > 1800000UL) &&
+        (int32_t)(millis() - solarRetry) >= 0) {
+      solarWant = false;
+      if (solarFetch()) solarAt = millis();
+      else solarRetry = millis() + 300000;        // failed: try again in 5 minutes
+      solarDirty = true;
+    }
     String hp = clusterHostPort();
     if (!S.cluster || !hp.length()) { if (online) { cl.stop(); online = false; } continue; }
     if (!myCall[0]) { setSpotStatus("cluster: waiting for your callsign from jeSDR"); continue; }
@@ -2381,9 +2438,9 @@ void drawSpots(int W, int sh, float pxHz) {
     int x = W / 2 + (int)(((double)sp.hz - (double)rig.freq) / pxHz);
     if (x < 0 || x >= W) continue;
     bool old = now - sp.ms > sp.life / 2;
-    uint16_t c = sp.src == SP_POTA ? (old ? rgb(40, 120, 70) : rgb(90, 225, 125))
-               : sp.src == SP_CLUSTER ? (old ? rgb(50, 105, 140) : rgb(110, 205, 255))
-                                      : (old ? rgb(95, 100, 110) : rgb(200, 205, 215));
+    uint16_t c = th(sp.src == SP_POTA ? (old ? rgb(40, 120, 70) : rgb(90, 225, 125))
+                  : sp.src == SP_CLUSTER ? (old ? rgb(50, 105, 140) : rgb(110, 205, 255))
+                                         : (old ? rgb(95, 100, 110) : rgb(200, 205, 215)));
     int tw = strlen(sp.call) * 6;
     int lx = x + 2;
     if (lx + tw > W) lx = x - 1 - tw;        // flip to the left at the right edge
@@ -2522,7 +2579,7 @@ void drawBandPlan(int W, int sh, float pxHz) {
   for (int x = 0; x <= W; x++) {
     uint8_t k = x < W ? bandPlanKind(t, (double)rig.freq + (x - W / 2) * (double)pxHz) : 254;
     if (k != runK) {
-      if (runK < 4 && x > runX) sprScope.fillRect(runX, y, x - runX, 3, COL[runK]);
+      if (runK < 4 && x > runX) sprScope.fillRect(runX, y, x - runX, 3, th(COL[runK]));
       runK = k;
       runX = x;
     }
@@ -2536,7 +2593,7 @@ void drawBandPlan(int W, int sh, float pxHz) {
       int xb = W / 2 + (int)(((double)d[i] + 3000 - (double)rig.freq) / pxHz);
       if (xb < 0 || xa >= W) continue;
       int a = max(xa, 0), b = min(xb, W - 1);
-      uint16_t c = m ? rgb(200, 120, 230) : rgb(250, 210, 90);
+      uint16_t c = th(m ? rgb(200, 120, 230) : rgb(250, 210, 90));
       sprScope.drawFastHLine(a, y - 2, b - a + 1, c);
       if (xa >= 0) sprScope.drawFastVLine(xa, y - 4, 3, c);
       if (xb < W) sprScope.drawFastVLine(xb, y - 4, 3, c);
@@ -2696,7 +2753,7 @@ void drawSpectrumPart() {
     prevY = y;
   }
   if (PEAK_S[S.peakIdx]) {                            // peak hold trace
-    const uint16_t pc = rgb(235, 170, 60);
+    const uint16_t pc = th(rgb(235, 170, 60));
     int py0 = -1;
     for (int x = 0; x < W; x++) {
       if (isnan(pkDb[x])) { py0 = -1; continue; }
@@ -3005,6 +3062,13 @@ void drawSub() {
   if (CTL[C_NOTCH].on) x = drawBadge(x, y, "ANF", C_GREEN, limit);
   if (CTL[C_AGC].known) { snprintf(b, sizeof b, "AGC %s", agcName((int)CTL[C_AGC].value)); x = drawBadge(x, y, b, C_DIM, limit); }
   if (locked) x = drawBadge(x, y, "LOCK", C_AMBER, limit);
+  if (S.solar) {                                  // last: it gives way to everything above
+    SolarData sd;
+    if (solarSnap(sd)) {
+      snprintf(b, sizeof b, "SFI %d K%d", sd.sfi, sd.k);
+      x = drawBadge(x, y, b, sd.k >= 5 ? C_RED : (sd.k >= 3 ? C_AMBER : C_DIM), limit);
+    }
+  }
 
   drawClock();
 }
@@ -3404,14 +3468,14 @@ void drawTitleBar(const char* title, const char* left, const char* right) {
 
 // ----- settings list (several pages) -----
 enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_FW, R_RESET, R_COUNT };
+                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_FW, R_RESET, R_COUNT };
 // rows shown, in order (color inversion and red/blue swap only exist on SPI panels)
 #if HAL_PANEL_OPTS
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_FW, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_FW, R_RESET};
 #else
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_FW, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_FW, R_RESET};
 #endif
 const int SETUP_N = sizeof(SETUP_ORDER);
 const int SETUP_PER_PAGE = 6;
@@ -3432,7 +3496,7 @@ const char* setupLabel(int r) {
   static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "Rotation", "Calibrate touch",
                                         "Invert colors", "Swap red/blue", "Waterfall", "Span", "Flip IQ",
                                         "Peak hold", "WF black level", "WF contrast", "Band plan", "Distance",
-                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard", "Firmware",
+                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data", "Firmware",
                                         "Reset settings"};
   return LABELS[r];
 }
@@ -3466,6 +3530,10 @@ String setupValue(int r) {
       return String(b);
     }
     case R_BGUARD: return S.bandGuard ? "On" : "Off";
+    case R_BRIGHT: return String(BRIGHT_PCT[S.bright]) + "%";
+    case R_DIM:    return S.dim ? String(DIM_MIN[S.dim]) + " min" : String("Never");
+    case R_NIGHT:  return S.night ? "On" : "Off";
+    case R_SOLAR:  return S.solar ? "On" : "Off";
     case R_FW:     return otaRowText();
     case R_RESET: return (resetArmedAt && millis() - resetArmedAt < 4000) ? "Tap again" : "";
   }
@@ -4902,29 +4970,7 @@ double gcKm(double la1, double lo1, double la2, double lo2) {
 
 void drawHeardMap() {
   Rect m = heardMapRect();
-  const uint16_t SEA = rgb(13, 19, 27), LAND = rgb(42, 56, 70);
-  for (int py = 0; py < m.h; py++) {
-    int li = py * WORLD_H / m.h;
-    int runX = 0;
-    bool runLand = worldLand(0, li);
-    for (int px = 1; px <= m.w; px++) {
-      bool land = px < m.w ? worldLand(px * WORLD_W / m.w, li) : !runLand;
-      if (land != runLand) {
-        tft.drawFastHLine(m.x + runX, m.y + py, px - runX, runLand ? LAND : SEA);
-        runX = px;
-        runLand = land;
-      }
-    }
-  }
-  for (int lon = -150; lon < 180; lon += 30) {          // graticule, 30 degrees
-    int x = m.x + (lon + 180) * m.w / 360;
-    for (int y = m.y; y < m.y + m.h; y += 3) tft.drawPixel(x, y, C_GRID);
-  }
-  for (int lat = -60; lat <= 60; lat += 30) {
-    int y = m.y + (90 - lat) * m.h / 180;
-    for (int x = m.x; x < m.x + m.w; x += 3) tft.drawPixel(x, y, C_GRID);
-  }
-  tft.drawRect(m.x, m.y, m.w, m.h, C_EDGE);
+  drawWorldMap(m, true);                         // with day and night
 
   int n = heardCopy();
   HeardRx* snap = heardSnap;
@@ -4948,7 +4994,7 @@ void drawHeardMap() {
     heardToXY(m, la, lo, x, y);
     tft.drawFastHLine(x - 5, y, 11, C_TEXT);
     tft.drawFastVLine(x, y - 5, 11, C_TEXT);
-    tft.drawCircle(x, y, 3, rgb(253, 208, 3));
+    tft.drawCircle(x, y, 3, th(rgb(253, 208, 3)));
   }
 }
 
@@ -5243,7 +5289,7 @@ Rect splBtn(int k) {                          // prev, next
 }
 
 uint16_t spotColor(uint8_t src) {
-  return src == SP_POTA ? rgb(90, 225, 125) : (src == SP_CLUSTER ? rgb(110, 205, 255) : rgb(200, 205, 215));
+  return th(src == SP_POTA ? rgb(90, 225, 125) : (src == SP_CLUSTER ? rgb(110, 205, 255) : rgb(200, 205, 215)));
 }
 
 void drawSpotList() {
@@ -5564,6 +5610,347 @@ String otaRowText() {
 }
 
 // ============================================================================
+// Backlight: brightness, and dimming after a while without a touch
+// ============================================================================
+const uint8_t DIM_LEVEL = 12;                 // dimmed backlight, out of 255
+uint32_t lastActivity = 0;
+bool dimmed = false;
+volatile bool themeDirty = false;
+
+uint8_t brightLevel() { return (uint8_t)(BRIGHT_PCT[S.bright] * 255 / 100); }
+
+void wakeScreen() {
+  lastActivity = millis();
+  if (dimmed) { dimmed = false; halSetBrightness(brightLevel()); }
+}
+
+void dimPoll() {
+  static bool wasTx = false;
+  if (rig.ptt && !wasTx) wakeScreen();        // transmitting: show the meter and SWR
+  wasTx = rig.ptt;
+  if (!S.dim || dimmed || rig.ptt || screen == SCR_CAL || screen == SCR_OTA) return;
+  if (millis() - lastActivity > DIM_MIN[S.dim] * 60000UL) {
+    dimmed = true;
+    halSetBrightness(DIM_LEVEL < brightLevel() ? DIM_LEVEL : brightLevel());
+  }
+}
+
+// ============================================================================
+// Sun position and the world map with day and night (the grayline)
+// ============================================================================
+// Subsolar point now, from the Astronomical Almanac's low-precision formulas (good to
+// better than a degree, plenty for a map).
+bool sunPos(double& lat, double& lon) {
+  time_t now = time(nullptr);
+  if (now < 1700000000) return false;            // no clock yet
+  const double R = M_PI / 180.0;
+  double d = (now - 946728000.0) / 86400.0;      // days since 2000-01-01 12:00 UTC
+  double g = fmod(357.529 + 0.98560028 * d, 360.0) * R;
+  double q = fmod(280.459 + 0.98564736 * d, 360.0);
+  double lam = (q + 1.915 * sin(g) + 0.020 * sin(2 * g)) * R;
+  double e = (23.439 - 0.00000036 * d) * R;
+  double ra = atan2(cos(e) * sin(lam), cos(lam)) / R;
+  double gmst = fmod(280.46061837 + 360.98564736629 * d, 360.0);
+  lat = asin(sin(e) * sin(lam)) / R;
+  lon = fmod(ra - gmst + 540.0, 360.0) - 180.0;
+  if (lon < -180) lon += 360;
+  return true;
+}
+
+// sine of the sun's elevation at a place (> 0 day, below -0.105 = more than 6 degrees down)
+double sunSinElev(double lat, double lon, double slat, double slon) {
+  const double R = M_PI / 180.0;
+  return sin(lat * R) * sin(slat * R) + cos(lat * R) * cos(slat * R) * cos((lon - slon) * R);
+}
+
+void drawWorldMap(const Rect& m, bool shade) {
+  // [0] day, [1] twilight (sun up to 6 degrees down), [2] night; sea then land
+  uint16_t pal[3][2];
+  if (nightTheme) {
+    uint16_t P[3][2] = {{rgb(18, 3, 2), rgb(64, 14, 10)}, {rgb(12, 2, 2), rgb(44, 10, 7)}, {rgb(7, 1, 1), rgb(28, 6, 4)}};
+    memcpy(pal, P, sizeof pal);
+  } else {
+    uint16_t P[3][2] = {{rgb(16, 26, 38), rgb(52, 70, 88)}, {rgb(9, 14, 22), rgb(32, 43, 56)}, {rgb(3, 5, 9), rgb(17, 23, 31)}};
+    memcpy(pal, P, sizeof pal);
+  }
+  double slat = 0, slon = 0;
+  bool sun = shade && sunPos(slat, slon);
+  const double R = M_PI / 180.0;
+  float* colCos = sun ? (float*)malloc(m.w * sizeof(float)) : nullptr;   // freed below
+  if (colCos) for (int px = 0; px < m.w; px++) colCos[px] = cosf((float)(((px + 0.5) * 360.0 / m.w - 180.0 - slon) * R));
+  float sd = sinf(slat * R), cd = cosf(slat * R);
+  for (int py = 0; py < m.h; py++) {
+    int li = py * WORLD_H / m.h;
+    float phi = (float)((90.0 - (py + 0.5) * 180.0 / m.h) * R);
+    float sp = sinf(phi) * sd, cp = cosf(phi) * cd;
+    int runX = 0;
+    uint16_t runC = 0;
+    for (int px = 0; px <= m.w; px++) {
+      uint16_t c = 0;
+      if (px < m.w) {
+        int lit = 0;
+        if (colCos) {
+          float se = sp + cp * colCos[px];
+          lit = se > 0 ? 0 : (se > -0.105f ? 1 : 2);
+        }
+        c = pal[lit][worldLand(px * WORLD_W / m.w, li) ? 1 : 0];
+      }
+      if (px == 0) { runC = c; continue; }
+      if (px == m.w || c != runC) {
+        tft.drawFastHLine(m.x + runX, m.y + py, px - runX, runC);
+        runX = px;
+        runC = c;
+      }
+    }
+  }
+  free(colCos);
+  for (int lon = -150; lon < 180; lon += 30) {          // graticule, 30 degrees
+    int x = m.x + (lon + 180) * m.w / 360;
+    for (int y = m.y; y < m.y + m.h; y += 3) tft.drawPixel(x, y, C_GRID);
+  }
+  for (int lat = -60; lat <= 60; lat += 30) {
+    int y = m.y + (90 - lat) * m.h / 180;
+    for (int x = m.x; x < m.x + m.w; x += 3) tft.drawPixel(x, y, C_GRID);
+  }
+  tft.drawRect(m.x, m.y, m.w, m.h, C_EDGE);
+  if (sun) {                                            // the sun, overhead here
+    int x, y;
+    heardToXY(m, slat, slon, x, y);
+    int r = m.w >= 400 ? 5 : 4;
+    tft.fillCircle(x, y, r, nightTheme ? rgb(255, 150, 40) : rgb(253, 208, 3));
+    tft.drawCircle(x, y, r + 2, nightTheme ? rgb(150, 70, 20) : rgb(160, 130, 20));
+  }
+}
+
+// ============================================================================
+// Solar and band conditions from hamqsl.com (N0NBH), every 30 minutes
+// ============================================================================
+SolarData solar = {};
+portMUX_TYPE solarMux = portMUX_INITIALIZER_UNLOCKED;
+volatile bool solarWant = false, solarDirty = false;
+char solarStatus[72] = "";
+const char* const SOLAR_BANDS[4] = {"80m-40m", "30m-20m", "17m-15m", "12m-10m"};
+
+void demoSolar() {
+  SolarData d = {};
+  d.ok = true; d.sfi = 162; d.ssn = 118; d.a = 9; d.k = 2;
+  strcpy(d.xray, "C1.4"); strcpy(d.noise, "S2-S3"); strcpy(d.updated, "07 Dec 2026 1400 GMT");
+  uint8_t B[4][2] = {{2, 3}, {3, 3}, {3, 2}, {2, 1}};
+  memcpy(d.band, B, sizeof B);
+  solar = d;
+}
+
+bool solarSnap(SolarData& out) {
+  portENTER_CRITICAL(&solarMux);
+  out = solar;
+  portEXIT_CRITICAL(&solarMux);
+  return out.ok;
+}
+
+void setSolarStatus(const char* t) {
+  portENTER_CRITICAL(&solarMux);
+  strncpy(solarStatus, t, sizeof solarStatus - 1);
+  solarStatus[sizeof solarStatus - 1] = 0;
+  portEXIT_CRITICAL(&solarMux);
+}
+
+// core 0 (spot task). Plain HTTP on the boards without PSRAM (see lowMem()).
+bool solarFetch() {
+  bool tls = !lowMem();
+  if (tls && !tlsBegin("solar")) { setSolarStatus("not enough free memory right now"); return false; }
+  WiFiClient plain;
+  WiFiClientSecure sec;
+  sec.setInsecure();
+  Client& c = tls ? (Client&)sec : (Client&)plain;
+  c.setTimeout(8);
+  bool ok = false;
+  if (!c.connect("www.hamqsl.com", tls ? 443 : 80)) setSolarStatus("can't reach hamqsl.com");
+  else {
+    c.print("GET /solarxml.php HTTP/1.0\r\nHost: www.hamqsl.com\r\nUser-Agent: jeSDR-Companion-Display\r\n"
+            "Connection: close\r\n\r\n");
+    uint32_t t0 = millis();
+    int st = httpHeaders(c, t0, 10000);
+    if (st != 200) {
+      char t[72];
+      if (!tls && st >= 300 && st < 400) snprintf(t, sizeof t, "hamqsl.com wants HTTPS, which this board can't fit");
+      else snprintf(t, sizeof t, "hamqsl.com answered %d", st);
+      setSolarStatus(t);
+    } else {
+      SolarData d = {};
+      char tag[64], text[28], bandName[12] = "", bandTime[8] = "";
+      int tl = 0, xl = 0;
+      bool inTag = false;
+      while (millis() - t0 < 15000) {
+        if (!c.available()) { if (!c.connected()) break; vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+        char ch = c.read();
+        if (!inTag) {
+          if (ch == '<') { inTag = true; tl = 0; text[xl] = 0; }
+          else if (xl < (int)sizeof text - 1 && (xl || (ch != ' ' && ch != '\n' && ch != '\r' && ch != '\t'))) text[xl++] = ch;
+          continue;
+        }
+        if (ch != '>') { if (tl < (int)sizeof tag - 1) tag[tl++] = ch; continue; }
+        inTag = false;
+        tag[tl] = 0;
+        while (xl && (text[xl - 1] == ' ' || text[xl - 1] == '\n' || text[xl - 1] == '\r')) text[--xl] = 0;
+        if (tag[0] == '/') {                     // closing tag: store what it held
+          const char* n = tag + 1;
+          if (!strcmp(n, "solarflux")) d.sfi = atoi(text);
+          else if (!strcmp(n, "sunspots")) d.ssn = atoi(text);
+          else if (!strcmp(n, "aindex")) d.a = atoi(text);
+          else if (!strcmp(n, "kindex")) { d.k = atoi(text); d.ok = true; }
+          else if (!strcmp(n, "xray")) { strncpy(d.xray, text, sizeof d.xray - 1); }
+          else if (!strcmp(n, "signalnoise")) { strncpy(d.noise, text, sizeof d.noise - 1); }
+          else if (!strcmp(n, "updated")) { strncpy(d.updated, text, sizeof d.updated - 1); }
+          else if (!strcmp(n, "band")) {
+            int bi = -1;
+            for (int i = 0; i < 4; i++) if (!strcmp(bandName, SOLAR_BANDS[i])) bi = i;
+            int ti = !strcmp(bandTime, "day") ? 0 : (!strcmp(bandTime, "night") ? 1 : -1);
+            if (bi >= 0 && ti >= 0) d.band[bi][ti] = !strcasecmp(text, "Good") ? 3 : (!strcasecmp(text, "Fair") ? 2 : (!strcasecmp(text, "Poor") ? 1 : 0));
+          }
+        } else if (!strncmp(tag, "band ", 5)) {  // <band name="80m-40m" time="day">
+          const char* a = strstr(tag, "name=\"");
+          const char* b = strstr(tag, "time=\"");
+          bandName[0] = bandTime[0] = 0;
+          if (a) sscanf(a + 6, "%11[^\"]", bandName);
+          if (b) sscanf(b + 6, "%7[^\"]", bandTime);
+        }
+        xl = 0;
+        text[0] = 0;
+      }
+      if (d.ok) {
+        portENTER_CRITICAL(&solarMux);
+        solar = d;
+        portEXIT_CRITICAL(&solarMux);
+        setSolarStatus("");
+        ok = true;
+      } else setSolarStatus("hamqsl.com sent nothing usable");
+    }
+  }
+  c.stop();
+  if (tls) tlsEnd();
+  return ok;
+}
+
+// ============================================================================
+// Conditions screen: grayline map, solar numbers and band ratings (tap the clock)
+// ============================================================================
+uint32_t condDrawn = 0;
+
+void drawCond() {
+  condDrawn = millis();
+  solarDirty = false;
+  tft.fillScreen(C_BG);
+  drawTitleBar("Conditions", "Close", "Refresh");
+  SolarData sd;
+  bool have = solarSnap(sd);
+  char st[72];
+  portENTER_CRITICAL(&solarMux);
+  strcpy(st, solarStatus);
+  portEXIT_CRITICAL(&solarMux);
+
+  // the map: left two thirds in landscape, full width in portrait
+  int top = TITLE_H + 4;
+  Rect m;
+  if (L.portrait) { int w = L.W - 4; m = {2, (int16_t)top, (int16_t)w, (int16_t)(w / 2)}; }
+  else {
+    int w = (L.W * 5 / 8) & ~1;
+    int maxH = L.H - top - 6 - 5 * 15 - 14;     // leave room for the band table and the footer
+    if (w / 2 > maxH) w = maxH * 2;
+    m = {2, (int16_t)top, (int16_t)w, (int16_t)(w / 2)};
+  }
+  drawWorldMap(m, true);
+
+  double la, lo, slat, slon;
+  bool me = gridToLatLon(myGrid, la, lo);
+  bool sun = sunPos(slat, slon);
+  int lit = -1;                                  // our station: 0 day, 1 grayline, 2 night
+  if (me) {
+    int x, y;
+    heardToXY(m, la, lo, x, y);
+    tft.drawFastHLine(x - 5, y, 11, C_TEXT);
+    tft.drawFastVLine(x, y - 5, 11, C_TEXT);
+    if (sun) { double se = sunSinElev(la, lo, slat, slon); lit = se > 0.105 ? 0 : (se > -0.105 ? 1 : 2); }
+  }
+
+  // solar numbers: right of the map, or under it in portrait
+  int cx = L.portrait ? 6 : m.x + m.w + 8, cy = L.portrait ? m.y + m.h + 6 : top + 2;
+  int colW = L.portrait ? (L.W - 12) / 2 : L.W - cx - 4;
+  char t[40];
+  auto item = [&](int i, const char* label, const char* val, uint16_t col) {
+    int x = L.portrait ? cx + (i % 2) * colW : cx;
+    int y = L.portrait ? cy + (i / 2) * 16 : cy + i * 16;
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString(label, x, y + 4, 1);
+    tft.setTextColor(col, C_BG);
+    tft.drawString(val, x + (colW >= 110 ? 52 : 44), y, 2);
+  };
+  const char* here[3] = {"daylight", "grayline", "dark"};
+  uint16_t hereCol[3] = {C_TEXT, C_AMBER, C_DIM};
+  int n = 0;
+  if (have) {
+    snprintf(t, sizeof t, "%d", sd.sfi); item(n++, "SFI", t, C_TEXT);
+    snprintf(t, sizeof t, "%d", sd.ssn); item(n++, "Spots", t, C_TEXT);
+    snprintf(t, sizeof t, "%d", sd.a); item(n++, "A", t, sd.a >= 30 ? C_RED : (sd.a >= 16 ? C_AMBER : C_TEXT));
+    snprintf(t, sizeof t, "%d", sd.k); item(n++, "K", t, sd.k >= 5 ? C_RED : (sd.k >= 3 ? C_AMBER : C_GREEN));
+    item(n++, "X-ray", sd.xray[0] ? sd.xray : "--", sd.xray[0] == 'X' ? C_RED : (sd.xray[0] == 'M' ? C_AMBER : C_TEXT));
+    item(n++, "Noise", sd.noise[0] ? sd.noise : "--", C_TEXT);
+  }
+  int rows = L.portrait ? (n + 1) / 2 : n;
+
+  // band ratings
+  int ty = L.portrait ? cy + rows * 16 + 6 : m.y + m.h + 6;
+  int rowH = 15;
+  if (ty + 5 * rowH > L.H - 12) rowH = max(11, (L.H - 12 - ty) / 5);
+  int c0 = 6, c1 = L.W * 2 / 5, c2 = L.W * 7 / 10;
+  bool dayNow = lit == 0 || lit == 1;
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(lit >= 0 ? hereCol[lit] : C_DIM, C_BG);   // the band column's heading says if it's day here
+  tft.drawString(lit >= 0 ? (String(here[lit]) + " here").c_str() : "Band", c0, ty, 1);
+  tft.setTextColor(lit >= 0 && dayNow ? C_ACCENT : C_DIM, C_BG);
+  tft.drawString("Day", c1, ty, 1);
+  tft.setTextColor(lit >= 0 && !dayNow ? C_ACCENT : C_DIM, C_BG);
+  tft.drawString("Night", c2, ty, 1);
+  static const char* RATE[4] = {"--", "Poor", "Fair", "Good"};
+  for (int i = 0; i < 4; i++) {
+    int y = ty + (i + 1) * rowH - 2;
+    tft.setTextColor(C_TEXT, C_BG);
+    tft.drawString(SOLAR_BANDS[i], c0, y, 2);
+    for (int k = 0; k < 2; k++) {
+      int r = have ? sd.band[i][k] : 0;
+      uint16_t col = r == 3 ? C_GREEN : (r == 2 ? C_AMBER : (r == 1 ? C_RED : C_DIM));
+      tft.setTextColor(col, C_BG);
+      tft.drawString(RATE[r], k ? c2 : c1, y, 2);
+    }
+  }
+  // footer: source, age or what went wrong
+  tft.setTextDatum(BC_DATUM);
+  tft.setTextColor(st[0] ? C_AMBER : C_DIM, C_BG);
+  String foot = st[0] ? String(st) : (have ? String("hamqsl.com  ") + sd.updated
+                                           : String(S.solar ? "fetching from hamqsl.com..." : "Solar data is off in SETUP"));
+  tft.drawString(fitText(foot, L.W - 8, 1), L.W / 2, L.H - 2, 1);
+}
+
+void showCond() {
+  screen = SCR_COND;
+  panelCtl = -1;
+  SolarData sd;
+  if (S.solar && !solarSnap(sd)) solarWant = true;
+  drawCond();
+}
+
+void onCondPress(int x, int y) {
+  if (y >= TITLE_H) return;
+  if (x < 72) showMain();
+  else if (x > L.W - 72) {
+    if (!S.solar) return;
+    solarWant = true;
+    setSolarStatus("refreshing...");
+    drawCond();
+  }
+}
+
+// ============================================================================
 // Touch
 // ============================================================================
 bool readTouch(int& x, int& y) {
@@ -5603,6 +5990,7 @@ Target hitPanel(int x, int y) {
 }
 
 Target hitMain(int x, int y) {
+  if (L.clock.w ? inRect(x, y, L.clock) : (y >= L.subY && y < L.subY + L.subH && x >= L.W - 92)) return T_CLOCK;
   if (inRect(x, y, L.band)) return T_BAND;
   if (inRect(x, y, L.mode)) return T_MODE;
   if (inRect(x, y, L.freq)) return T_FREQ;
@@ -5649,6 +6037,7 @@ void onPanelPress(Target t, int x) {
 
 void onMainPress(Target t, int x, int y) {
   switch (t) {
+    case T_CLOCK: showCond(); break;
     case T_BAND: if (!locked) showBandSheet(); break;
     case T_MODE: if (!locked) showModeSheet(); break;
     case T_FREQ: {
@@ -5734,6 +6123,19 @@ void onSetupPress(int x, int y) {
     case R_POTA:  S.pota = !S.pota; spotRestart = true; drawSetupRow(R_POTA); break;
     case R_SWRMAX: S.swrMax = (S.swrMax + 1) % 4; drawSetupRow(R_SWRMAX); break;
     case R_BGUARD: S.bandGuard = !S.bandGuard; drawSetupRow(R_BGUARD); break;
+    case R_BRIGHT:
+      S.bright = (S.bright + 1) % 4;
+      halSetBrightness(brightLevel());
+      drawSetupRow(R_BRIGHT);
+      break;
+    case R_DIM: S.dim = (S.dim + 1) % 6; wakeScreen(); drawSetupRow(R_DIM); break;
+    case R_NIGHT:
+      S.night = !S.night;
+      applyTheme(S.night);
+      saveSettings();
+      showSetup();
+      break;
+    case R_SOLAR: S.solar = !S.solar; if (S.solar) solarWant = true; dSub = true; drawSetupRow(R_SOLAR); break;
     case R_FW:
       if (!otaSupported() || otaState == OTA_CHECKING || otaState == OTA_RUNNING) break;
       if (otaState == OTA_AVAIL) {
@@ -5818,6 +6220,13 @@ void handleTouch() {
 
   if (down) {
     lastSeen = now;
+    lastActivity = now;
+    if (!active && dimmed) {                         // the first touch only wakes the screen
+      wakeScreen();
+      active = true;
+      tgt = T_NONE;
+      return;
+    }
     if (!active) {
       active = true;
       pressedAt = lastRepeat = now;
@@ -5835,6 +6244,7 @@ void handleTouch() {
         case SCR_HEARD:   onHeardPress(x, y); break;
         case SCR_MEM:     onMemPress(x, y); break;
         case SCR_SPOTS:   onSpotListPress(x, y); break;
+        case SCR_COND:    onCondPress(x, y); break;
       }
     } else if (screen == SCR_CAL && calStep >= 4 && y > TITLE_H) {
       tft.fillCircle(x, y, 2, C_ACCENT);              // touch test: draw while dragging
@@ -5955,6 +6365,7 @@ void redrawCurrentScreen() {
     case SCR_HEARD:   showHeard(); break;
     case SCR_MEM:     showMem(); break;
     case SCR_SPOTS:   showSpotList(); break;
+    case SCR_COND:    showCond(); break;
     default:          showMain(); break;
   }
 }
@@ -5997,6 +6408,11 @@ void handleGetSettings() {
   j += ",\"swrmax\":" + String(S.swrMax);
   j += ",\"bguard\":";
   j += S.bandGuard ? "true" : "false";
+  j += ",\"bright\":" + String(S.bright) + ",\"dim\":" + String(S.dim);
+  j += ",\"night\":";
+  j += S.night ? "true" : "false";
+  j += ",\"solar\":";
+  j += S.solar ? "true" : "false";
   j += ",\"ota\":{\"supported\":";
   j += otaSupported() ? "true" : "false";
   j += ",\"state\":" + String(otaState) + ",\"remote\":\"" + jsonEsc(String(otaRemote)) + "\",\"msg\":\"" +
@@ -6067,6 +6483,10 @@ void handlePostSettings() {
   if (web.hasArg("miles")) S.miles    = web.arg("miles") == "1";
   if (web.hasArg("swrmax")) S.swrMax  = constrain((int)web.arg("swrmax").toInt(), 0, 3);
   if (web.hasArg("bguard")) S.bandGuard = web.arg("bguard") == "1";
+  if (web.hasArg("bright")) { S.bright = constrain((int)web.arg("bright").toInt(), 0, 3); halSetBrightness(brightLevel()); }
+  if (web.hasArg("dim"))    { S.dim = constrain((int)web.arg("dim").toInt(), 0, 5); wakeScreen(); }
+  if (web.hasArg("night"))  { bool n = web.arg("night") == "1"; if (n != S.night) { S.night = n; themeDirty = true; } }
+  if (web.hasArg("solar"))  { bool o = web.arg("solar") == "1"; if (o && !S.solar) solarWant = true; S.solar = o; dSub = true; }
   if (web.hasArg("pota") || web.hasArg("cluster") || web.hasArg("chost")) {
     bool p = web.hasArg("pota") ? web.arg("pota") == "1" : S.pota;
     int c = web.hasArg("cluster") ? constrain((int)web.arg("cluster").toInt(), 0, 4) : S.cluster;
@@ -6224,12 +6644,14 @@ void setup() {
   setLed(false, false, true);
 
   loadSettings();
+  applyTheme(S.night);
   loadMems();
   maintTakeResult();
   uint32_t maint = otaLowMem() && (maintMagic == MAINT_CHECK || maintMagic == MAINT_INSTALL) ? maintMagic : 0;
   if (!maint) maintMagic = 0;
 
   halBegin();                                       // panel, backlight and touch (display_hal.h)
+  halSetBrightness(brightLevel());
   if (maint) {                                      // update mode: no screen buffers, no radio link
     halSetRotation(S.rot);
     computeLayout(S.rot);
@@ -6242,7 +6664,7 @@ void setup() {
   for (int i = 0; i < NBANDS; i++) bandMem[i] = BANDS[i].def;
   for (int i = 0; i < HIST; i++) { hist[i] = DB_MIN; histTx[i] = false; }
   for (int i = 0; i < C_COUNT; i++) CTL[i].isFloat = CTL[i].maxV <= 1.0f;
-  if (DEMO_MODE) { demoControls(); strcpy(myCall, "N0CALL"); strcpy(myGrid, "EM15"); demoSpots(); demoHeard(); }
+  if (DEMO_MODE) { demoControls(); strcpy(myCall, "N0CALL"); strcpy(myGrid, "EM15"); demoSpots(); demoHeard(); demoSolar(); }
   for (int i = 0; i < FFT_N; i++) win[i] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * i / (FFT_N - 1)));
 
   // escape hatch during the splash:
@@ -6318,6 +6740,10 @@ void loop() {
   swrGuardPoll();
   if (screen == SCR_HEARD && heardDirty) drawHeard();
   if (screen == SCR_SPOTS && spotGen != splGen && millis() - splDrawn > 2000) drawSpotList();
+  if (screen == SCR_COND && (solarDirty || millis() - condDrawn > 60000)) drawCond();   // the grayline moves
+  if (solarDirty && screen != SCR_COND) { solarDirty = false; if (screen == SCR_MAIN) dSub = true; }
+  dimPoll();
+  if (themeDirty) { themeDirty = false; applyTheme(S.night); redrawCurrentScreen(); }
   if (otaDirty) { otaDirty = false; dSub = true; if (screen == SCR_SETUP) drawSetupRow(R_FW); }
   if (otaCheckReq && otaLowMem()) otaCheckLowMem();
   if (otaInstallReq) {

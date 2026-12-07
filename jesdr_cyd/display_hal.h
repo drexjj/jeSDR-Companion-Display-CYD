@@ -615,6 +615,18 @@ void halSetRotation(uint8_t r) {
 #endif
 }
 
+// Backlight level, 0..255. The CrowPanel's backlight sits behind its STC8 helper and stays
+// at full brightness.
+void halSetBrightness(uint8_t v) {
+#if HAL_KIND == HAL_SPI || HAL_KIND == HAL_TAB5
+  lcd.setBrightness(v);
+#elif HAL_KIND == HAL_QSPI
+  analogWrite(Q_BL, v);
+#else
+  (void)v;
+#endif
+}
+
 void halSetPanelOpts(bool invert, bool swapRB) {
 #if HAL_KIND == HAL_SPI
   auto c = lcd.panel.config();

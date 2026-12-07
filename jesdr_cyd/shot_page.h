@@ -72,6 +72,14 @@ input[type=checkbox]{width:auto;justify-self:start}
   <label>Band guard<input id=bguard type=checkbox></label>
   <div class=hint>SWR guard stops any transmission whose SWR stays above the limit. Band guard refuses macros
   and ANSWER outside the band plan of your region.</div>
+  <label>Brightness<select id=bright><option value=0>100%</option><option value=1>75%</option>
+    <option value=2>50%</option><option value=3>25%</option></select></label>
+  <label>Dim after<select id=dim><option value=0>Never</option><option value=1>1 min</option><option value=2>2 min</option>
+    <option value=3>5 min</option><option value=4>10 min</option><option value=5>30 min</option></select></label>
+  <label>Night theme<input id=night type=checkbox></label>
+  <label>Solar data<input id=solar type=checkbox></label>
+  <div class=hint>Dimming: the first touch only wakes the screen; transmitting wakes it too. Night theme turns the
+  whole display red. Solar data comes from hamqsl.com every 30 minutes; tap the clock to see it.</div>
   <label>FT8 distances<select id=miles><option value=0>Kilometers</option><option value=1>Miles</option></select></label>
   <h2 style="margin-top:20px">Firmware</h2>
   <div class=hint id=otast>-</div>
@@ -118,6 +126,7 @@ async function load(){
     ['peak','wfblk','wfcon','bplan'].forEach(k=>{if(s[k]!==undefined)$(k).value=s[k];});$('miles').value=s.miles?'1':'0';
     $('pota').checked=!!s.pota;$('cluster').value=s.cluster||0;$('chost').value=s.chost||'';$('spotst').textContent=s.spotstatus||'';
     $('swrmax').value=s.swrmax===undefined?3:s.swrmax;$('bguard').checked=s.bguard!==false;
+    $('bright').value=s.bright||0;$('dim').value=s.dim||0;$('night').checked=!!s.night;$('solar').checked=s.solar!==false;
     (s.ftm||[]).forEach((m,i)=>{$('ftm'+(i+1)).value=m;});
     $('open').checked=!s.pass_set;$('pass').placeholder=s.pass_set?'leave empty to keep the current one':'no password set';
     $('cal').textContent=s.cal?'custom calibration saved':'default (not calibrated)';
@@ -144,6 +153,7 @@ async function saveSettings(){
   f.set('span',$('span').value);f.set('iqinv',$('iqinv').checked?'1':'0');
   ['peak','wfblk','wfcon','bplan','miles','cluster','chost'].forEach(k=>f.set(k,$(k).value.trim()));
   f.set('pota',$('pota').checked?'1':'0');f.set('swrmax',$('swrmax').value);f.set('bguard',$('bguard').checked?'1':'0');
+  f.set('bright',$('bright').value);f.set('dim',$('dim').value);f.set('night',$('night').checked?'1':'0');f.set('solar',$('solar').checked?'1':'0');
   for(let i=1;i<=4;i++)f.set('ftm'+i,$('ftm'+i).value.trim());
   try{const j=await (await fetch('/api/settings',{method:'POST',body:f})).json();
     $('pass').value='';

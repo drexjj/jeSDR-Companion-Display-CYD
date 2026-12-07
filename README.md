@@ -140,6 +140,17 @@ Notes on the new boards:
   waterfall, so tapping Firmware restarts them into a short update mode that checks (or installs)
   and then restarts normally, opening SETUP with the result. They don't check by themselves, and
   they fetch POTA spots and PSK Reporter reports over plain HTTP.
+- **Conditions**: tap the clock. A world map shows day, night and the grayline (worked out on the
+  display from the time, no download), with the sun and your station. Beside it are the solar flux,
+  sunspots, A and K indices, X-ray class and noise, and day and night ratings for four band groups,
+  from [hamqsl.com](https://www.hamqsl.com/solar.html) (N0NBH) every 30 minutes. The heading over the
+  ratings says whether it's daylight, grayline or dark at your grid square. The status line shows
+  `SFI 162 K2` when there's room (amber from K3, red from K5). Turn it off with SETUP > Solar data.
+  The heard map has the same day and night shading.
+- **Brightness, dimming and night theme**: SETUP > Brightness sets the backlight (100, 75, 50 or 25%),
+  and Dim after (1 to 30 minutes) turns it right down when nobody touches the screen. The first touch
+  only wakes it, and transmitting wakes it too. SETUP > Night theme turns the whole display red to keep
+  your night vision. The CrowPanel's backlight stays at full.
 - **RGB LED**: blue = no link, green = linked, red = the radio is transmitting.
 
 ### Operator controls
@@ -337,8 +348,12 @@ also shows the display's IP address once it's connected.
 | 3 | Spot cluster | Off / VE7CC / RBN CW / RBN digital / Custom (host on the web page) |
 | 3 | SWR guard | Off / stop above 2.0, 2.5 or 3.0 |
 | 4 | Band guard | On / Off: refuse macros outside the band plan |
+| 4 | Brightness | 100 / 75 / 50 / 25% |
+| 4 | Dim after | Never, 1, 2, 5, 10 or 30 minutes without a touch |
+| 4 | Night theme | On / Off: red display for night use |
+| 4 | Solar data | On / Off: hamqsl.com conditions (tap the clock) |
 | 4 | Firmware | Shows the version; tap to check for an update, tap twice to install one |
-| 4 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
+| 5 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
 
 Settings and calibration are saved in flash and survive power cycles and firmware updates.
 
