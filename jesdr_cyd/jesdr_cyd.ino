@@ -134,7 +134,6 @@ extern uint32_t heardAt;
 extern volatile uint32_t spotGen;
 extern volatile int otaState;
 volatile bool otaCheckReq = false, otaInstallReq = false, otaDirty = false;
-bool otaAutoTried = false;
 bool tlsBegin(const char* who);
 void tlsEnd();
 enum { OTA_IDLE, OTA_CHECKING, OTA_CURRENT, OTA_AVAIL, OTA_FAIL, OTA_RUNNING };
@@ -271,6 +270,7 @@ void allocSprites() {
   if (!sprFreq.createSprite(L.freq.w, L.freq.h)) Serial.println("freq sprite alloc failed");
   if (!sprMeter.createSprite(L.W, L.mtrH))       Serial.println("meter sprite alloc failed");
   if (!sprScope.createSprite(L.W, L.scoH))       Serial.println("scope sprite alloc failed");
+  memReport("screen buffers");
 }
 
 // ============================================================================
@@ -1195,6 +1195,7 @@ bool tciConnect() {
   wsHdrPos = 0; wsInPayload = false; wsMsgOp = 0; tciCmdLen = 0;
   collecting = false; ddsHz = 0;
   tciUp = true; tciReady = false; iqStarted = false; tciUpAt = millis();
+  Serial.printf("[tci] connected to %s\n", tciHost);
   tciQTail = tciQHead;                            // drop stale commands
   return true;
 }
@@ -1210,6 +1211,7 @@ void tciTask(void*) {
       continue;
     }
     if (!tc.connected()) {
+      if (tciUp) { Serial.println("[tci] connection lost (waterfall stops until it reconnects)"); memReport("tci lost"); }
       tciUp = false;
       tciQTail = tciQHead;
       if (rig.online && millis() - tciLastTry > 5000) { tciLastTry = millis(); tciConnect(); }
@@ -1831,6 +1833,8 @@ void spotsClear(int src) {                   // src < 0: all
   spotGen++;
 }
 
+Spot spotScratch[SPOT_MAX];     // the spectrum labels and the spot list take turns with this
+
 int spotSnapshot(Spot* out) {
   uint32_t now = millis();
   int n = 0;
@@ -1853,6 +1857,32 @@ const bool LOWMEM_BOARD = true;
 const bool LOWMEM_BOARD = false;
 #endif
 const uint32_t TLS_MIN_FREE = 52000, TLS_MIN_BLOCK = 20000;
+// Boards without PSRAM can't fit HTTPS beside the waterfall and the IQ stream (a TLS session
+// failed there with 70 KB free), so they fetch POTA and PSK Reporter over plain HTTP and do
+// updates in a restart of their own (runMaintenance()).
+bool lowMem() { return LOWMEM_BOARD && !halSpritePsram(); }
+
+// Read the status line and skip the headers; returns the HTTP status, or -1.
+int httpHeaders(Client& c, uint32_t t0, uint32_t limitMs) {
+  char line[48];
+  int ll = 0, nl = 0, status = -1;
+  bool first = true;
+  while (millis() - t0 < limitMs && nl < 2) {
+    if (!c.available()) { if (!c.connected()) break; vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+    char ch = c.read();
+    if (first) {
+      if (ch == '\n') {
+        line[ll] = 0;
+        first = false;
+        const char* sp = strchr(line, ' ');
+        if (sp) status = atoi(sp + 1);
+      } else if (ch != '\r' && ll < (int)sizeof line - 1) line[ll++] = ch;
+    }
+    if (ch == '\n') nl++;
+    else if (ch != '\r') nl = 0;
+  }
+  return nl >= 2 ? status : -1;
+}
 volatile bool spriteLoanReq = false, spriteLoaned = false;
 
 void memReport(const char* what) {
@@ -1920,7 +1950,11 @@ void spriteLoanPoll() {
   bool missS = !sprScope.getBuffer(), missF = !sprFreq.getBuffer(), missM = !sprMeter.getBuffer();
   if (!(missS || missF || missM) || millis() - tryAt < 500) return;
   tryAt = millis();
-  if (missS && sprScope.createSprite(L.W, L.scoH)) { scopeReset = true; dScope = true; }   // biggest first
+  static uint32_t saidAt = 0;
+  if (missS) {                                  // biggest first
+    if (sprScope.createSprite(L.W, L.scoH)) { scopeReset = true; dScope = true; Serial.println("[mem] waterfall buffer back"); }
+    else if (millis() - saidAt > 30000) { saidAt = millis(); Serial.println("[mem] no room for the waterfall buffer yet"); memReport("waterfall"); }
+  }
   if (missF && sprFreq.createSprite(L.freq.w, L.freq.h)) dHeader = true;
   if (missM && sprMeter.createSprite(L.W, L.mtrH)) dMeter = true;
 }
@@ -1945,6 +1979,7 @@ void updateMemory(bool give) {
 uint32_t potaDial = 0;
 
 bool potaPoll() {
+  if (lowMem()) return potaFetch();
   if (!tlsBegin("POTA")) { setSpotStatus("POTA: not enough free memory right now"); return false; }
   bool ok = potaFetch();
   tlsEnd();
@@ -1952,20 +1987,25 @@ bool potaPoll() {
 }
 
 bool potaFetch() {
-  WiFiClientSecure c;
-  c.setInsecure();                           // public, read-only data
+  WiFiClient plain;
+  WiFiClientSecure sec;
+  sec.setInsecure();                         // public, read-only data
+  bool tls = !lowMem();
+  Client& c = tls ? (Client&)sec : (Client&)plain;
   c.setTimeout(8);
-  if (!c.connect("api.pota.app", 443)) { setSpotStatus("POTA: can't reach api.pota.app"); return false; }
+  if (!c.connect("api.pota.app", tls ? 443 : 80)) { setSpotStatus("POTA: can't reach api.pota.app"); return false; }
   // HTTP/1.0 so the body is not chunked
   c.print("GET /spot/activator HTTP/1.0\r\nHost: api.pota.app\r\nUser-Agent: jeSDR-Companion-Display\r\n"
           "Accept: application/json\r\nConnection: close\r\n\r\n");
   uint32_t t0 = millis();
-  int nl = 0;                                // skip the headers: wait for an empty line
-  while (millis() - t0 < 8000 && nl < 2) {
-    if (!c.available()) { if (!c.connected()) break; vTaskDelay(pdMS_TO_TICKS(5)); continue; }
-    char ch = c.read();
-    if (ch == '\n') nl++;
-    else if (ch != '\r') nl = 0;
+  int st = httpHeaders(c, t0, 8000);
+  if (st != 200) {
+    c.stop();
+    char t[64];
+    if (!tls && st >= 300 && st < 400) snprintf(t, sizeof t, "POTA: api.pota.app needs HTTPS, which this board can't fit");
+    else snprintf(t, sizeof t, "POTA: api.pota.app answered %d", st);
+    setSpotStatus(t);
+    return false;
   }
   char buf[48], key[16] = "", call[12] = "", freq[16] = "", pmode[8] = "", ref[12] = "";
   int bl = 0, count = 0;
@@ -2202,6 +2242,7 @@ void rbnHeardMe(const char* skimmer, double khz, int snr) {
 // PSK Reporter: who received our call sign in the last 30 minutes (streamed XML)
 bool pskrPoll() {
   if (!myCall[0]) { setHeardStatus("waiting for your call sign from jeSDR"); return false; }
+  if (lowMem()) return pskrFetch();
   if (!tlsBegin("PSK Reporter")) { setHeardStatus("not enough free memory right now, retrying"); return false; }
   bool ok = pskrFetch();
   tlsEnd();
@@ -2210,15 +2251,27 @@ bool pskrPoll() {
 
 bool pskrFetch() {
   setHeardStatus("asking PSK Reporter...");
-  WiFiClientSecure c;
-  c.setInsecure();
+  WiFiClient plain;
+  WiFiClientSecure sec;
+  sec.setInsecure();
+  bool tls = !lowMem();
+  Client& c = tls ? (Client&)sec : (Client&)plain;
   c.setTimeout(10);
-  if (!c.connect("retrieve.pskreporter.info", 443)) { setHeardStatus("can't reach PSK Reporter"); return false; }
+  if (!c.connect("retrieve.pskreporter.info", tls ? 443 : 80)) { setHeardStatus("can't reach PSK Reporter"); return false; }
   char req[256];
   snprintf(req, sizeof req,
            "GET /query?senderCallsign=%s&flowStartSeconds=-1800&rronly=1&noactive=1&appcontact=jeSDR-Companion-Display HTTP/1.0\r\n"
            "Host: retrieve.pskreporter.info\r\nUser-Agent: jeSDR-Companion-Display\r\nConnection: close\r\n\r\n", myCall);
   c.print(req);
+  int st = httpHeaders(c, millis(), 10000);
+  if (st != 200) {
+    c.stop();
+    char t[64];
+    if (!tls && st >= 300 && st < 400) snprintf(t, sizeof t, "PSK Reporter needs HTTPS, which this board can't fit");
+    else snprintf(t, sizeof t, "PSK Reporter answered %d", st);
+    setHeardStatus(t);
+    return false;
+  }
   HeardRx* tmp = (HeardRx*)malloc(HEARD_MAX * sizeof(HeardRx));   // only while fetching
   if (!tmp) { c.stop(); setHeardStatus("not enough free memory right now"); return false; }
   int n = 0;
@@ -2229,7 +2282,7 @@ bool pskrFetch() {
   bool inReport = false, quoted = false;
   HeardRx cur;
   char loc[8] = "";
-  int body = 0;
+  int body = 2;                              // headers already read
   while (millis() - t0 < 20000) {
     if (!c.available()) { if (!c.connected()) break; vTaskDelay(pdMS_TO_TICKS(5)); continue; }
     char ch = c.read();
@@ -2300,7 +2353,7 @@ int spotHitN = 0;
 void drawSpots(int W, int sh, float pxHz) {
   spotHitN = 0;
   if ((!S.pota && !S.cluster) || !rig.freq) return;
-  static Spot snap[SPOT_MAX];
+  Spot* snap = spotScratch;
   int n = spotSnapshot(snap);
   if (!n) return;
   for (int i = 1; i < n; i++) {               // sort by frequency
@@ -3430,7 +3483,6 @@ void drawSetupRow(int r) {
 
 void showSetup() {
   screen = SCR_SETUP;
-  if (otaLowMem() && !otaAutoTried && otaState == OTA_IDLE && WiFi.status() == WL_CONNECTED) otaCheckReq = true;
   tft.fillScreen(C_BG);
   drawTitleBar("", "Done", setupPage == SETUP_PAGES - 1 ? "Back" : "More");
   drawSetupStatus();
@@ -5154,7 +5206,7 @@ const int SPL_BOT_H = 34, SPL_ROW_H = 20;
 int splPage = 0;
 bool splByAge = false;
 uint32_t splGen = 0, splDrawn = 0;
-Spot splRows[SPOT_MAX];
+Spot* const splRows = spotScratch;          // shared with the spectrum labels
 int splN = 0;
 
 int splPerPage() { return max(1, (L.H - TITLE_H - SPL_BOT_H - 6) / SPL_ROW_H); }
@@ -5297,7 +5349,7 @@ void otaSetState(int st, const char* msg) {
 }
 
 // runs on core 0 (spot task): asked for, or once about a minute after Wi-Fi comes up
-bool otaLowMem() { return LOWMEM_BOARD && !halSpritePsram(); }
+bool otaLowMem() { return lowMem(); }
 
 void otaPollCheck() {
   static bool autoDone = false;
@@ -5314,22 +5366,76 @@ void otaPollCheck() {
   tlsEnd();
 }
 
-// Boards without PSRAM: HTTPS only fits with the main screen's memory released, so the check
-// runs in loop() while SETUP is showing (automatically the first time SETUP opens).
+// Boards without PSRAM: HTTPS only fits with the screen buffers and the IQ stream out of the
+// way, and freeing the 52 KB waterfall buffer while running risks never getting it back in one
+// piece. So these boards restart into a short update mode that has only Wi-Fi running, check
+// (or install), and restart normally with the result. RTC memory carries it across restarts.
+RTC_NOINIT_ATTR uint32_t maintMagic;
+RTC_NOINIT_ATTR uint32_t maintArg;
+RTC_NOINIT_ATTR char maintRemote[32];
+RTC_NOINIT_ATTR char maintMsg[48];
+const uint32_t MAINT_CHECK = 0x4A534331, MAINT_INSTALL = 0x4A534932, MAINT_RESULT = 0x4A535233;
+bool otaAutoTried = false;
+bool maintShowSetup = false;
+
+void maintRestart(uint32_t what, const char* line) {
+  strncpy(maintRemote, otaRemote, sizeof maintRemote - 1);
+  maintRemote[sizeof maintRemote - 1] = 0;
+  maintMagic = what;
+  splash(line);
+  delay(600);
+  ESP.restart();
+}
 
 void otaCheckLowMem() {
   otaCheckReq = false;
   otaAutoTried = true;
   if (!otaSupported() || otaState == OTA_RUNNING || WiFi.status() != WL_CONNECTED) return;
-  otaSetState(OTA_CHECKING, "checking...");
-  if (screen == SCR_SETUP) drawSetupRow(R_FW);
-  if (!tlsTryLock(10000)) { otaSetState(OTA_FAIL, "busy, try again"); return; }
-  updateMemory(true);
-  memReport("update check");
-  if (ESP.getFreeHeap() >= TLS_MIN_FREE && ESP.getMaxAllocHeap() >= TLS_MIN_BLOCK) otaFetchVersion();
-  else otaSetState(OTA_FAIL, "not enough free memory, try again");
-  updateMemory(false);
-  tlsUnlock();
+  maintRestart(MAINT_CHECK, "Restarting to check for updates");
+}
+
+// called from setup() before anything else is started; never returns
+void runMaintenance(uint32_t what) {
+  bool install = what == MAINT_INSTALL;
+  maintMagic = 0;
+  memReport("update mode");
+  splash(install ? "Firmware update: connecting to Wi-Fi" : "Checking for updates: connecting to Wi-Fi");
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(S.ssid.c_str(), S.pass.c_str());
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) delay(100);
+  if (WiFi.status() != WL_CONNECTED) otaSetState(OTA_FAIL, "no Wi-Fi for the update check");
+  else if (!install) {
+    splash("Checking for updates...");
+    otaFetchVersion();
+  } else {
+    strncpy(otaRemote, maintRemote, sizeof otaRemote - 1);
+    otaRemote[sizeof otaRemote - 1] = 0;
+    otaState = OTA_AVAIL;
+    otaInstall();                               // restarts by itself when the update succeeds
+  }
+  maintArg = otaState == OTA_RUNNING ? OTA_FAIL : otaState;
+  strncpy(maintRemote, otaRemote, sizeof maintRemote - 1);
+  maintRemote[sizeof maintRemote - 1] = 0;
+  strncpy(maintMsg, otaMsg, sizeof maintMsg - 1);
+  maintMsg[sizeof maintMsg - 1] = 0;
+  maintMagic = MAINT_RESULT;
+  splash(otaState == OTA_AVAIL ? "Update available, restarting" : "Done, restarting");
+  delay(800);
+  ESP.restart();
+}
+
+// called early in setup(): pick up a result from the update mode
+void maintTakeResult() {
+  if (maintMagic != MAINT_RESULT) return;
+  maintMagic = 0;
+  otaState = maintArg <= OTA_FAIL ? (int)maintArg : OTA_FAIL;
+  maintRemote[sizeof maintRemote - 1] = 0;
+  maintMsg[sizeof maintMsg - 1] = 0;
+  strcpy(otaRemote, maintRemote);
+  strcpy(otaMsg, maintMsg);
+  otaAutoTried = true;
+  maintShowSetup = true;
 }
 
 void otaFetchVersion() {
@@ -5429,7 +5535,7 @@ String otaRowText() {
     case OTA_FAIL:     return String(otaMsg);
     case OTA_RUNNING:  return "installing...";
   }
-  return v + "  tap to check";
+  return v + (otaLowMem() ? "  tap to check (restarts)" : "  tap to check");
 }
 
 // ============================================================================
@@ -6094,8 +6200,17 @@ void setup() {
 
   loadSettings();
   loadMems();
+  maintTakeResult();
+  uint32_t maint = otaLowMem() && (maintMagic == MAINT_CHECK || maintMagic == MAINT_INSTALL) ? maintMagic : 0;
+  if (!maint) maintMagic = 0;
 
   halBegin();                                       // panel, backlight and touch (display_hal.h)
+  if (maint) {                                      // update mode: no screen buffers, no radio link
+    halSetRotation(S.rot);
+    computeLayout(S.rot);
+    halSetPanelOpts(S.invert, S.swapRB);
+    runMaintenance(maint);
+  }
   applyRotation();
   halSetPanelOpts(S.invert, S.swapRB);
   initMacroDefaults();
@@ -6130,7 +6245,7 @@ void setup() {
     startNetwork();
     xTaskCreatePinnedToCore(tciTask, "tci", 6144, nullptr, 1, nullptr, 0);
     xTaskCreatePinnedToCore(consoleTask, "console", 4096, nullptr, 1, nullptr, 0);
-    xTaskCreatePinnedToCore(spotTask, "spots", 12288, nullptr, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(spotTask, "spots", lowMem() ? 7168 : 12288, nullptr, 1, nullptr, 0);
     uint32_t t1 = millis();
     while (wifiConfigured() && WiFi.status() != WL_CONNECTED && millis() - t1 < 8000) delay(100);
   }
@@ -6139,6 +6254,7 @@ void setup() {
   if (TOUCH_CAL_REQUIRED && !S.calValid) calibrate = true;
 
   if (calibrate) startCalibration();
+  else if (maintShowSetup) { setupPage = setupPos(R_FW) / SETUP_PER_PAGE; showSetup(); }
   else if (rescue || (!DEMO_MODE && !wifiConfigured())) showSetup();
   else showMain();
 }
@@ -6179,7 +6295,11 @@ void loop() {
   if (screen == SCR_SPOTS && spotGen != splGen && millis() - splDrawn > 2000) drawSpotList();
   if (otaDirty) { otaDirty = false; dSub = true; if (screen == SCR_SETUP) drawSetupRow(R_FW); }
   if (otaCheckReq && otaLowMem()) otaCheckLowMem();
-  if (otaInstallReq) { otaInstallReq = false; otaInstall(); }
+  if (otaInstallReq) {
+    otaInstallReq = false;
+    if (otaLowMem() && otaState == OTA_AVAIL) maintRestart(MAINT_INSTALL, "Restarting to install the update");
+    else otaInstall();
+  }
 
   // waterfall lines
   if (DEMO_MODE) {

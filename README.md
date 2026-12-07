@@ -136,6 +136,10 @@ Notes on the new boards:
   Install it from SETUP > Firmware (tap to check, tap twice to install) or from the web page. The display
   downloads its own `jesdr-cyd-<board>-ota.bin`, shows the progress, and restarts. Settings, memories and
   the calibration are kept. Builds from the Arduino IDE update over USB only.
+  The classic ESP32 boards (no PSRAM) don't have room for a secure connection beside the
+  waterfall, so tapping Firmware restarts them into a short update mode that checks (or installs)
+  and then restarts normally, opening SETUP with the result. They don't check by themselves, and
+  they fetch POTA spots and PSK Reporter reports over plain HTTP.
 - **RGB LED**: blue = no link, green = linked, red = the radio is transmitting.
 
 ### Operator controls
@@ -369,8 +373,9 @@ esptool --chip esp32 write-flash 0x0 jesdr-cyd-esp32-32e.bin
 (use `--chip esp32s3` or `--chip esp32p4` for those boards), or with Espressif's browser tool at
 https://espressif.github.io/esptool-js/ (address `0x0`).
 
-`jesdr-cyd-<board>-ota.bin` is the app alone, used by the display's over-the-air update. Don't flash it
-at `0x0`.
+`jesdr-cyd-<board>.bin` is a full image: it also overwrites the saved settings (Wi-Fi, calibration,
+memories). To update and keep them, flash only the app, `jesdr-cyd-<board>-ota.bin`, at `0x10000`
+(the web flasher does this for you unless you tick "Erase device"). Never flash the `-ota.bin` at `0x0`.
 
 ### Updating from a version without over-the-air updates
 The ESP32 boards (everything except the Freenove S3, CrowPanel and Tab5) switched to a flash layout with

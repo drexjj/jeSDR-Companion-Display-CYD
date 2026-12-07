@@ -3,10 +3,15 @@
 
     python scripts/make_site.py <version> <output-folder>
 
-Copies web/ into the output folder, copies each board's .pio/build/<env>/merged.bin
-to firmware/jesdr-cyd-<env>.bin and writes an ESP Web Tools manifest per board,
-plus firmware/version.json for the page. The app-only firmware.bin goes to
-firmware/jesdr-cyd-<env>-ota.bin for over-the-air updates from the display.
+Copies web/ into the output folder and, for each board:
+  - the app (firmware.bin) to firmware/jesdr-cyd-<env>-ota.bin, used both by the web
+    flasher and by over-the-air updates from the display;
+  - the bootloader, partition table and boot_app0 to firmware/parts/<env>-*.bin;
+  - an ESP Web Tools manifest that writes those pieces at their own offsets, so the
+    settings area (NVS, 0x9000) is left alone unless the user ticks "Erase device";
+  - merged.bin to firmware/jesdr-cyd-<env>.bin for full installs with esptool (this one
+    overwrites the settings).
+plus firmware/version.json for the page and the update check.
 """
 import datetime
 import json
@@ -52,14 +57,24 @@ def main():
             continue
         name = "jesdr-cyd-%s.bin" % env
         shutil.copyfile(src, os.path.join(fw, name))
-        app = os.path.join(root, ".pio", "build", env, "firmware.bin")
-        if os.path.isfile(app):
-            shutil.copyfile(app, os.path.join(fw, "jesdr-cyd-%s-ota.bin" % env))
+        bdir = os.path.join(root, ".pio", "build", env)
+        with open(os.path.join(bdir, "flash_parts.json")) as f:
+            listing = json.load(f)
+        os.makedirs(os.path.join(fw, "parts"), exist_ok=True)
+        parts = []
+        for p in listing:
+            if p.get("app"):
+                part = "jesdr-cyd-%s-ota.bin" % env
+            else:
+                base = os.path.basename(p["file"])
+                part = "parts/%s-%s" % (env, base)
+            shutil.copyfile(p["file"], os.path.join(fw, part))
+            parts.append({"path": part, "offset": p["offset"]})
         manifest = {
             "name": "jeSDR Companion Display - " + label,
             "version": version,
             "new_install_prompt_erase": True,
-            "builds": [{"chipFamily": chip, "parts": [{"path": name, "offset": 0}]}],
+            "builds": [{"chipFamily": chip, "parts": parts}],
         }
         with open(os.path.join(fw, "manifest-%s.json" % env), "w") as f:
             json.dump(manifest, f, indent=2)
