@@ -1879,12 +1879,15 @@ void spriteLoanPoll() {
     sprMeter.deleteSprite();
     spriteLoaned = true;
   } else if (!spriteLoanReq && spriteLoaned) {
+    static uint32_t tryAt = 0;                 // the screen draws directly meanwhile
+    if (millis() - tryAt < 500) return;
+    tryAt = millis();
     bool ok = sprFreq.createSprite(L.freq.w, L.freq.h);
     ok = sprMeter.createSprite(L.W, L.mtrH) && ok;
     if (ok) {
       spriteLoaned = false;
-      if (screen == SCR_MAIN) { dHeader = dMeter = true; }
-    } else {                                   // heap still busy: try again next pass
+      if (screen == SCR_MAIN) dHeader = dMeter = true;
+    } else {                                   // heap still busy: try again shortly
       sprFreq.deleteSprite();
       sprMeter.deleteSprite();
     }
@@ -2763,18 +2766,21 @@ void drawHeader() {
   int b = bandIndex(rig.freq);
   drawButton(L.band, "BAND", b >= 0 ? BANDS[b].name : "--");
   drawButton(L.mode, "MODE", curMode());
-  if (!sprFreq.getBuffer()) return;            // lent to an HTTPS request for a moment
-
-  sprFreq.fillSprite(C_BG);
+  // Draw into the sprite, or straight onto the screen while the sprite's memory is lent
+  // to an HTTPS request (or couldn't be had back yet).
+  bool spr = sprFreq.getBuffer() != nullptr;
+  lgfx::LovyanGFX& g = spr ? (lgfx::LovyanGFX&)sprFreq : (lgfx::LovyanGFX&)tft;
+  const int ox = spr ? 0 : L.freq.x, oy = spr ? 0 : L.freq.y;
+  g.fillRect(ox, oy, L.freq.w, L.freq.h, C_BG);
   char big[12], small[6];
   uint32_t f = rig.freq;
   snprintf(big, sizeof big, "%lu.%03lu", (unsigned long)(f / 1000000), (unsigned long)((f / 1000) % 1000));
   snprintf(small, sizeof small, ".%03lu", (unsigned long)(f % 1000));
 
-  sprFreq.setFreeFont(&FreeSansBold18pt7b);
-  int wb = sprFreq.textWidth(big);
-  sprFreq.setFreeFont(&FreeSansBold12pt7b);
-  int ws = sprFreq.textWidth(small);
+  g.setFreeFont(&FreeSansBold18pt7b);
+  int wb = g.textWidth(big);
+  g.setFreeFont(&FreeSansBold12pt7b);
+  int ws = g.textWidth(small);
 
   int x = L.portrait ? (L.freq.w - wb - ws) / 2 : L.freq.w - 6 - wb - ws;
   const int base = 30;
@@ -2786,26 +2792,27 @@ void drawHeader() {
   for (int i = 1; i < totalDigits; i++) place *= 10;
 
   nDigits = 0;
-  sprFreq.setTextDatum(L_BASELINE);
-  sprFreq.setTextColor(col);
+  g.setTextDatum(L_BASELINE);
+  g.setTextColor(col);
   const GFXfont* fonts[2] = {&FreeSansBold18pt7b, &FreeSansBold12pt7b};
   const char* parts[2] = {big, small};
   for (int part = 0; part < 2; part++) {
-    sprFreq.setFreeFont(fonts[part]);
+    g.setFreeFont(fonts[part]);
     for (const char* p = parts[part]; *p; p++) {
       char c[2] = {*p, 0};
-      int w = sprFreq.textWidth(c);
-      sprFreq.drawString(c, x, base);
+      int w = g.textWidth(c);
+      g.drawString(c, ox + x, oy + base);
       if (isdigit(*p)) {
         if (nDigits < 10) digits[nDigits++] = {(int16_t)x, (int16_t)(x + w), place};
-        if (place == tuneStep) sprFreq.fillRect(x + 1, base + 3, w - 2, 3, C_ACCENT);
+        if (place == tuneStep) g.fillRect(ox + x + 1, oy + base + 3, w - 2, 3, C_ACCENT);
         place /= 10;
       }
       x += w;
     }
   }
-  sprFreq.setTextFont(1);
-  sprFreq.pushSprite(L.freq.x, L.freq.y);
+  g.setTextFont(1);
+  if (spr) sprFreq.pushSprite(L.freq.x, L.freq.y);
+  else tft.setTextDatum(TL_DATUM);
 }
 
 void drawClock() {
@@ -2884,21 +2891,23 @@ void drawSub() {
 }
 
 void drawMeter() {
-  if (!sprMeter.getBuffer()) return;           // lent to an HTTPS request for a moment
-  sprMeter.fillSprite(C_BG);
-  const int barY = 10, barH = L.mtrH - 14, BW = L.barW;
+  bool spr = sprMeter.getBuffer() != nullptr;  // straight to the screen while the sprite is lent
+  lgfx::LovyanGFX& g = spr ? (lgfx::LovyanGFX&)sprMeter : (lgfx::LovyanGFX&)tft;
+  const int oy = spr ? 0 : L.mtrY;
+  g.fillRect(0, oy, L.W, L.mtrH, C_BG);
+  const int barY = oy + 10, barH = L.mtrH - 14, BW = L.barW;
 
-  sprMeter.setTextDatum(TC_DATUM);
+  g.setTextDatum(TC_DATUM);
   const int marks[] = {-48, -36, -24, -12, 0, 20, 40};
   const char* labels[] = {"1", "3", "5", "7", "9", "+20", "+40"};
   for (int i = 0; i < 7; i++) {
     int x = dbToX(marks[i], BAR_X, BW);
     int lx = (i == 6) ? x - 8 : x;
-    sprMeter.setTextColor(marks[i] > 0 ? C_RED : C_DIM);
-    sprMeter.drawString(labels[i], lx, 1, 1);
-    sprMeter.drawFastVLine(x, barY - 2, 2, C_EDGE);
+    g.setTextColor(marks[i] > 0 ? C_RED : C_DIM);
+    g.drawString(labels[i], lx, oy + 1, 1);
+    g.drawFastVLine(x, barY - 2, 2, C_EDGE);
   }
-  sprMeter.fillRect(BAR_X, barY, BW, barH, C_PANEL);
+  g.fillRect(BAR_X, barY, BW, barH, C_PANEL);
 
   int fillTo;
   if (rig.ptt) {
@@ -2910,39 +2919,39 @@ void drawMeter() {
   int s9x = dbToX(0, BAR_X, BW);
   for (int x = BAR_X + 1; x < fillTo; x += 4) {
     uint16_t c = rig.ptt ? C_RED : (x < s9x ? C_ACCENT : C_RED);
-    sprMeter.fillRect(x, barY + 2, 3, barH - 4, c);
+    g.fillRect(x, barY + 2, 3, barH - 4, c);
   }
 
   if (!rig.ptt && rig.strengthOk) {
     if (rig.strength >= peakDb || millis() - peakAt > 1500) { peakDb = rig.strength; peakAt = millis(); }
-    sprMeter.fillRect(dbToX(peakDb, BAR_X, BW), barY + 1, 2, barH - 2, C_TEXT);
+    g.fillRect(dbToX(peakDb, BAR_X, BW), barY + 1, 2, barH - 2, C_TEXT);
   }
 
-  sprMeter.setTextDatum(TL_DATUM);
+  g.setTextDatum(TL_DATUM);
   char line2[20];
   int rx = L.readX;
   if (rig.ptt) {
     char line1[16];
     if (rig.watts >= 0) snprintf(line1, sizeof line1, "TX %.0fW", rig.watts);
     else snprintf(line1, sizeof line1, "TX");
-    sprMeter.setTextColor(C_RED);
-    sprMeter.drawString(line1, rx, 0, 2);
+    g.setTextColor(C_RED);
+    g.drawString(line1, rx, oy, 2);
     if (rig.swr > 0) snprintf(line2, sizeof line2, "SWR %.1f", rig.swr);
     else snprintf(line2, sizeof line2, "SWR --");
-    sprMeter.setTextColor(rig.swr > 2.0f ? C_AMBER : C_DIM);
-    sprMeter.drawString(line2, rx, L.mtrH - 9, 1);
+    g.setTextColor(rig.swr > 2.0f ? C_AMBER : C_DIM);
+    g.drawString(line2, rx, oy + L.mtrH - 9, 1);
   } else if (rig.strengthOk) {
-    sprMeter.setTextColor(C_TEXT);
-    sprMeter.drawString(sUnits(rig.strength), rx, 0, 2);
+    g.setTextColor(C_TEXT);
+    g.drawString(sUnits(rig.strength), rx, oy, 2);
     snprintf(line2, sizeof line2, "%d dBm", rig.strength - 73);
-    sprMeter.setTextColor(C_DIM);
-    sprMeter.drawString(line2, rx, L.mtrH - 9, 1);
+    g.setTextColor(C_DIM);
+    g.drawString(line2, rx, oy + L.mtrH - 9, 1);
   } else {
-    sprMeter.setTextColor(C_DIM);
-    sprMeter.drawString("S --", rx, 0, 2);
-    if (strengthUnsupported) sprMeter.drawString("no meter", rx, L.mtrH - 9, 1);
+    g.setTextColor(C_DIM);
+    g.drawString("S --", rx, oy, 2);
+    if (strengthUnsupported) g.drawString("no meter", rx, oy + L.mtrH - 9, 1);
   }
-  sprMeter.pushSprite(0, L.mtrY);
+  if (spr) sprMeter.pushSprite(0, L.mtrY);
 }
 
 void drawHistoryScope() {
