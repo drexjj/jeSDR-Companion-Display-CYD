@@ -78,6 +78,12 @@
   #define LED_B           17
 
 // ----------------------------------------------------------------------------------------
+  // Tuning knob (rotary encoder) on the extension connectors: P3 has GPIO 35 and 22, CN1 has
+  // 22 and 27. A on 35 relies on the encoder module's own pull-up (KY-040 boards have one);
+  // the push button on 27 uses the internal pull-up.
+  #define KNOB_A          35
+  #define KNOB_B          22
+  #define KNOB_SW         27
 #elif defined(BOARD_JC2432W328C)
   // DIYmalls / Guition JC2432W328C: CYD wiring, ST7789 panel, CST820 capacitive touch.
   #define BOARD_NAME      "JC2432W328C 2.8in cap"
@@ -97,6 +103,9 @@
   #ifndef DEFAULT_INVERT
   #define DEFAULT_INVERT  0
   #endif
+  #define KNOB_A          35        // same extension connectors as the 2.8in CYD
+  #define KNOB_B          22
+  #define KNOB_SW         27
   #define TOUCH_CST816                // CST816 / CST820 at 0x15
   #define TP_SDA          33
   #define TP_SCL          32
@@ -335,3 +344,10 @@
   #define TOUCH_RESISTIVE 0
 #endif
 #define HAL_MAXW          (HAL_LW > HAL_LH ? HAL_LW : HAL_LH)
+
+// Boards without known free pins: the knob's pins are set on the web page.
+#ifndef KNOB_A
+#define KNOB_A -1
+#define KNOB_B -1
+#define KNOB_SW -1
+#endif

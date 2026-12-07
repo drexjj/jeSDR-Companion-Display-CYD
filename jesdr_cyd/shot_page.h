@@ -80,6 +80,18 @@ input[type=checkbox]{width:auto;justify-self:start}
   <label>Solar data<input id=solar type=checkbox></label>
   <div class=hint>Dimming: the first touch only wakes the screen; transmitting wakes it too. Night theme turns the
   whole display red. Solar data comes from hamqsl.com every 30 minutes; tap the clock to see it.</div>
+  <h2 style="margin-top:20px">Tuning knob</h2>
+  <label>Knob<input id=knob type=checkbox></label>
+  <label>Pin A (CLK)<input id=kna type=number min=-1 max=63></label>
+  <label>Pin B (DT)<input id=knb type=number min=-1 max=63></label>
+  <label>Button (SW)<input id=kns type=number min=-1 max=63></label>
+  <label>Steps per click<select id=kndiv><option value=0>4 (most encoders)</option><option value=1>2</option>
+    <option value=2>1</option></select></label>
+  <label>Reverse<input id=knrev type=checkbox></label>
+  <div class=hint id=knmsg></div>
+  <div class=hint>A rotary encoder such as a KY-040. Turn to tune (or to adjust an open control), press for the
+  next tuning step, hold for LOCK. -1 = not connected. The 2.8in CYD boards default to A 35, B 22 (connector P3)
+  and button 27 (CN1). If each click moves two or four steps, lower "Steps per click".</div>
   <label>FT8 distances<select id=miles><option value=0>Kilometers</option><option value=1>Miles</option></select></label>
   <h2 style="margin-top:20px">Firmware</h2>
   <div class=hint id=otast>-</div>
@@ -126,6 +138,8 @@ async function load(){
     ['peak','wfblk','wfcon','bplan'].forEach(k=>{if(s[k]!==undefined)$(k).value=s[k];});$('miles').value=s.miles?'1':'0';
     $('pota').checked=!!s.pota;$('cluster').value=s.cluster||0;$('chost').value=s.chost||'';$('spotst').textContent=s.spotstatus||'';
     $('swrmax').value=s.swrmax===undefined?3:s.swrmax;$('bguard').checked=s.bguard!==false;
+    $('knob').checked=!!s.knob;['kna','knb','kns','kndiv'].forEach(k=>{if(s[k]!==undefined)$(k).value=s[k];});
+    $('knrev').checked=!!s.knrev;$('knmsg').textContent=s.knmsg||'';
     $('bright').value=s.bright||0;$('dim').value=s.dim||0;$('night').checked=!!s.night;$('solar').checked=s.solar!==false;
     (s.ftm||[]).forEach((m,i)=>{$('ftm'+(i+1)).value=m;});
     $('open').checked=!s.pass_set;$('pass').placeholder=s.pass_set?'leave empty to keep the current one':'no password set';
@@ -153,6 +167,8 @@ async function saveSettings(){
   f.set('span',$('span').value);f.set('iqinv',$('iqinv').checked?'1':'0');
   ['peak','wfblk','wfcon','bplan','miles','cluster','chost'].forEach(k=>f.set(k,$(k).value.trim()));
   f.set('pota',$('pota').checked?'1':'0');f.set('swrmax',$('swrmax').value);f.set('bguard',$('bguard').checked?'1':'0');
+  f.set('knob',$('knob').checked?'1':'0');['kna','knb','kns','kndiv'].forEach(k=>f.set(k,$(k).value));
+  f.set('knrev',$('knrev').checked?'1':'0');
   f.set('bright',$('bright').value);f.set('dim',$('dim').value);f.set('night',$('night').checked?'1':'0');f.set('solar',$('solar').checked?'1':'0');
   for(let i=1;i<=4;i++)f.set('ftm'+i,$('ftm'+i).value.trim());
   try{const j=await (await fetch('/api/settings',{method:'POST',body:f})).json();

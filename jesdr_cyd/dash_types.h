@@ -69,6 +69,7 @@ struct Spot {                    // a station spotted by POTA, a DX cluster or t
   uint32_t life;                 // how long it stays, ms
   char mode[6];                  // "CW", "SSB", "FT8"... when the source says
   char info[12];                 // POTA park, RBN "24 dB"
+  uint32_t txHz;                 // where the DX listens ("UP 2", "QSX 14025"), 0 = simplex
 };
 
 struct SolarData {               // hamqsl.com solar and band conditions

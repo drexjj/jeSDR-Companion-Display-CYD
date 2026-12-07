@@ -140,6 +140,20 @@ Notes on the new boards:
   waterfall, so tapping Firmware restarts them into a short update mode that checks (or installs)
   and then restarts normally, opening SETUP with the result. They don't check by themselves, and
   they fetch POTA spots and PSK Reporter reports over plain HTTP.
+- **Split from a spot**: when a cluster spot says where the DX listens ("UP 2", "DN 1", "QSX 14027.5",
+  "LSN 14.195"), tapping it on the spectrum or in the spot list tunes to the DX and turns split on
+  with the transmitter on the listening frequency. The status line shows `SPLIT +2.0` (kHz), those
+  spots are amber in the spot list, and the band guard checks the transmit frequency. Tapping a spot
+  without a split turns off a split that a spot turned on. Split goes over rigctld (`S`, `I`), or
+  over TCI when rigctld doesn't take the split frequency.
+- **Tuning knob**: a rotary encoder such as a KY-040 on spare GPIOs. Turn to tune by the current step
+  (a fast spin takes bigger strides), or to adjust the control whose panel is open. Press for the
+  next step (10 Hz, 100 Hz, 1 kHz, 10 kHz), hold for LOCK. Turn it on in SETUP > Tuning knob. Pins
+  are set on the web page; the 2.8" CYDs and the JC2432W328C default to A = GPIO 35 and B = 22 (both
+  on connector P3) and button = 27 (CN1), with 3.3 V and GND from either connector. On the ESP32-32E,
+  GPIO 22 also drives the red LED, which goes dark while the knob uses it. The display refuses
+  pins its screen or touch use. GPIO 34-39 have no pull-up, so an encoder on them needs its own
+  (KY-040 modules have them on A and B). If one click moves several steps, lower "Steps per click".
 - **Conditions**: tap the clock. A world map shows day, night and the grayline (worked out on the
   display from the time, no download), with the sun and your station. Beside it are the solar flux,
   sunspots, A and K indices, X-ray class and noise, and day and night ratings for four band groups,
@@ -352,7 +366,8 @@ also shows the display's IP address once it's connected.
 | 4 | Dim after | Never, 1, 2, 5, 10 or 30 minutes without a touch |
 | 4 | Night theme | On / Off: red display for night use |
 | 4 | Solar data | On / Off: hamqsl.com conditions (tap the clock) |
-| 4 | Firmware | Shows the version; tap to check for an update, tap twice to install one |
+| 4 | Tuning knob | On / Off (pins on the web page) |
+| 5 | Firmware | Shows the version; tap to check for an update, tap twice to install one |
 | 5 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
 
 Settings and calibration are saved in flash and survive power cycles and firmware updates.

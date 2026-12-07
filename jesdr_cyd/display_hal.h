@@ -689,11 +689,13 @@ void halLedBegin() {
 #endif
 }
 
+uint64_t halLedBlocked = 0;              // LED pins handed to the tuning knob
+
 void halLed(bool r, bool g, bool b) {
 #if defined(LED_RGB3)
-  digitalWrite(LED_R, r ? LOW : HIGH);   // common anode: LOW = on
-  digitalWrite(LED_G, g ? LOW : HIGH);
-  digitalWrite(LED_B, b ? LOW : HIGH);
+  if (!((halLedBlocked >> LED_R) & 1)) digitalWrite(LED_R, r ? LOW : HIGH);   // common anode: LOW = on
+  if (!((halLedBlocked >> LED_G) & 1)) digitalWrite(LED_G, g ? LOW : HIGH);
+  if (!((halLedBlocked >> LED_B) & 1)) digitalWrite(LED_B, b ? LOW : HIGH);
 #elif defined(LED_WS2812)
   static int last = -1;
   int v = (r ? 4 : 0) | (g ? 2 : 0) | (b ? 1 : 0);

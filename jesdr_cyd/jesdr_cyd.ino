@@ -157,6 +157,10 @@ struct Settings {
   uint8_t dim = 0;          // dim after: index into DIM_MIN (0 = never)
   bool night = false;       // red night theme
   bool solar = true;        // solar and band conditions from hamqsl.com
+  bool knob = false;        // tuning knob (rotary encoder) on
+  int8_t knA = KNOB_A, knB = KNOB_B, knSw = KNOB_SW;   // its pins (-1 = none)
+  uint8_t knDiv = 0;        // encoder steps per click: index into KNOB_DIV
+  bool knRev = false;       // turn the other way
   String ftm[4];            // FT8/FT4/FT2 macros, "LABEL|text"
   float cal[6];             // raw -> landscape: lx = c0*rx + c1*ry + c2, ly = c3*rx + c4*ry + c5
 } S;
@@ -172,6 +176,8 @@ extern volatile int otaState;
 const uint8_t BRIGHT_PCT[] = {100, 75, 50, 25};
 const uint8_t DIM_MIN[] = {0, 1, 2, 5, 10, 30};
 extern volatile bool solarWant, solarDirty;
+extern uint32_t splitTxHz;
+extern bool splitFromSpot;
 uint32_t solarAt = 0, solarRetry = 0;          // last hamqsl.com fetch; next retry after a failure
 volatile bool otaCheckReq = false, otaInstallReq = false, otaDirty = false;
 bool tlsBegin(const char* who);
@@ -207,6 +213,12 @@ void loadSettings() {
   S.dim       = min((int)prefs.getUChar("dim", 0), 5);
   S.night     = prefs.getBool("night", false);
   S.solar     = prefs.getBool("solar", true);
+  S.knob      = prefs.getBool("knob", false);
+  S.knA       = prefs.getChar("knA", KNOB_A);
+  S.knB       = prefs.getChar("knB", KNOB_B);
+  S.knSw      = prefs.getChar("knS", KNOB_SW);
+  S.knDiv     = min((int)prefs.getUChar("knDiv", 0), 2);
+  S.knRev     = prefs.getBool("knRev", false);
   S.calValid = prefs.getBytes("cal", S.cal, sizeof(S.cal)) == sizeof(S.cal);
   for (int i = 0; i < 4; i++) {
     char k[6];
@@ -249,6 +261,12 @@ void saveSettings() {
   prefs.putUChar("dim", S.dim);
   prefs.putBool("night", S.night);
   prefs.putBool("solar", S.solar);
+  prefs.putBool("knob", S.knob);
+  prefs.putChar("knA", S.knA);
+  prefs.putChar("knB", S.knB);
+  prefs.putChar("knS", S.knSw);
+  prefs.putUChar("knDiv", S.knDiv);
+  prefs.putBool("knRev", S.knRev);
   for (int i = 0; i < 4; i++) {
     char k[6];
     snprintf(k, sizeof k, "ftm%d", i + 1);
@@ -1517,6 +1535,7 @@ void ctlTap(int id) {
     case K_SPLIT:
       c.on = !c.on; c.known = true;
       rigSet(c.on ? "S 1 VFOB" : "S 0 VFOA");
+      if (!c.on) { splitTxHz = 0; splitFromSpot = false; }
       break;
     case K_LOCAL:                                   // CW decoder on / off
       cwOn = !cwOn;
@@ -1841,7 +1860,7 @@ void setSpotStatus(const char* t) {
 // add or refresh a spot; only the stretch of spectrum around the dial is kept
 volatile uint32_t spotGen = 0;               // changes whenever the spot list does
 
-void spotAdd(uint32_t hz, const char* call, uint8_t src, uint32_t life, const char* mode, const char* info) {
+void spotAdd(uint32_t hz, const char* call, uint8_t src, uint32_t life, const char* mode, const char* info, uint32_t txHz) {
   if (!hz || !call[0]) return;
   uint32_t dial = rig.freq;
   if (dial && (hz + 300000 < dial || hz > dial + 300000)) return;
@@ -1868,6 +1887,7 @@ void spotAdd(uint32_t hz, const char* call, uint8_t src, uint32_t life, const ch
   else if (src != SP_POTA || !sp.mode[0]) sp.mode[0] = 0;
   if (info && *info) { strncpy(sp.info, info, sizeof sp.info - 1); sp.info[sizeof sp.info - 1] = 0; }
   else if (src != SP_POTA) sp.info[0] = 0;
+  sp.txHz = txHz;
   portEXIT_CRITICAL(&spotMux);
   spotGen++;
 }
@@ -2091,7 +2111,7 @@ bool potaFetch() {
     if (ch == '{') { call[0] = freq[0] = pmode[0] = ref[0] = 0; key[0] = 0; }
     else if (ch == '}') {
       double khz = atof(freq);
-      if (call[0] && khz > 100) { spotAdd((uint32_t)(khz * 1000 + 0.5), call, SP_POTA, 180000, pmode, ref); count++; }
+      if (call[0] && khz > 100) { spotAdd((uint32_t)(khz * 1000 + 0.5), call, SP_POTA, 180000, pmode, ref, 0); count++; }
       call[0] = freq[0] = pmode[0] = ref[0] = 0;
     }
   }
@@ -2131,6 +2151,7 @@ void clusterLine(const char* line, bool rbnFeed) {
   }
   // RBN: "CW    24 dB  28 WPM  CQ"; cluster: free comment
   while (*end == ' ') end++;
+  const char* cmt = end;                             // the whole comment, for "UP 2" and "QSX ..."
   char mode[6] = "", info[12] = "";
   if (rbn) {
     int m = 0;
@@ -2152,7 +2173,8 @@ void clusterLine(const char* line, bool rbnFeed) {
       mode[k2] = 0;
     }
   }
-  spotAdd((uint32_t)(khz * 1000 + 0.5), call, rbn ? SP_RBN : SP_CLUSTER, rbn ? 600000 : 900000, mode, info);
+  uint32_t hz = (uint32_t)(khz * 1000 + 0.5);
+  spotAdd(hz, call, rbn ? SP_RBN : SP_CLUSTER, rbn ? 600000 : 900000, mode, info, rbn ? 0 : splitFromComment(cmt, hz));
 }
 
 bool containsNoCase(const char* s, const char* w) {
@@ -2412,7 +2434,7 @@ bool pskrFetch() {
 }
 
 // labels drawn on the spectrum this frame, for tap-to-tune
-struct SpotHit { int16_t x0, x1, y0, y1; uint32_t hz; };
+struct SpotHit { int16_t x0, x1, y0, y1; uint32_t hz, txHz; };
 SpotHit spotHits[24];
 int spotHitN = 0;
 
@@ -2453,15 +2475,81 @@ void drawSpots(int W, int sh, float pxHz) {
     sprScope.drawString(sp.call, lx, y, 1);
     rowEnd[r] = max(lx + tw, x);
     if (spotHitN < 24) spotHits[spotHitN++] = {(int16_t)min(lx, x), (int16_t)max(lx + tw, x), (int16_t)y,
-                                               (int16_t)(y + rowH), sp.hz};
+                                               (int16_t)(y + rowH), sp.hz, sp.txHz};
   }
 }
 
 // a tap on or near a spot label tunes to the spot exactly
+// ---- Split from a cluster spot ----------------------------------------------------------
+// "UP 2", "UP2", "up 5-10" (the first number), "DN 1" / "DOWN 1": kHz from the DX's frequency.
+// "QSX 14025.5", "LSN 14.195", "LISTENING 7165": where the DX listens, in kHz or MHz.
+// Anything that lands more than 200 kHz away is ignored.
+uint32_t splitFromComment(const char* c, uint32_t hz) {
+  for (const char* p = c; *p; p++) {
+    if (p != c && isalnum((unsigned char)p[-1])) continue;          // word starts only
+    int sign = 0, absolute = 0, wl = 0;
+    if (!strncasecmp(p, "UP", 2)) { sign = 1; wl = 2; }
+    else if (!strncasecmp(p, "DOWN", 4)) { sign = -1; wl = 4; }
+    else if (!strncasecmp(p, "DN", 2)) { sign = -1; wl = 2; }
+    else if (!strncasecmp(p, "QSX", 3)) { absolute = 1; wl = 3; }
+    else if (!strncasecmp(p, "LSN", 3)) { absolute = 1; wl = 3; }
+    else if (!strncasecmp(p, "LISTENING", 9)) { absolute = 1; wl = 9; }
+    else continue;
+    const char* q = p + wl;
+    if (isalpha((unsigned char)*q)) continue;                        // "UPDATE", "DNX"...
+    while (*q == ' ' || *q == ':') q++;
+    if (!isdigit((unsigned char)*q)) continue;
+    double v = atof(q);
+    int64_t tx;
+    if (sign) {
+      if (v <= 0 || v > 100) continue;
+      tx = (int64_t)hz + sign * (int64_t)(v * 1000 + 0.5);
+    } else if (absolute) {
+      if (v >= 1000) tx = (int64_t)(v * 1000 + 0.5);                // kHz
+      else if (v >= 1.8 && v < 60) tx = (int64_t)(v * 1e6 + 0.5);    // MHz
+      else continue;
+    } else continue;
+    if (tx <= 0 || llabs(tx - (int64_t)hz) > 200000 || tx == hz) continue;
+    return (uint32_t)tx;
+  }
+  return 0;
+}
+
+uint32_t splitTxHz = 0;          // transmit frequency we set from a spot (0 = none)
+bool splitFromSpot = false;
+
+// Tune to a spot; when the DX listens elsewhere, turn split on with the transmitter there.
+// A spot without a split turns off a split that an earlier spot turned on.
+void tuneToSpot(uint32_t hz, uint32_t txHz) {
+  if (locked) return;
+  setFreq(hz);
+  if (txHz) {
+    char cmd[32];
+    rigSet("S 1 VFOB");
+    snprintf(cmd, sizeof cmd, "I %lu", (unsigned long)txHz);
+    if (!rigSet(cmd) && tciUp) {                  // no set_split_freq: set VFO B over TCI instead
+      snprintf(cmd, sizeof cmd, "vfo:0,1,%lu;", (unsigned long)txHz);
+      tciQueue(cmd);
+      tciQueue("split_enable:0,true;");
+    }
+    CTL[C_SPLIT].on = CTL[C_SPLIT].known = true;
+    splitTxHz = txHz;
+    splitFromSpot = true;
+    dSub = dCtl = true;
+  } else if (splitFromSpot && CTL[C_SPLIT].on) {
+    rigSet("S 0 VFOA");
+    if (tciUp) tciQueue("split_enable:0,false;");
+    CTL[C_SPLIT].on = false;
+    splitTxHz = 0;
+    splitFromSpot = false;
+    dSub = dCtl = true;
+  }
+}
+
 bool spotTap(int x, int y) {
   for (int i = 0; i < spotHitN; i++) {
     const SpotHit& h = spotHits[i];
-    if (x >= h.x0 - 4 && x <= h.x1 + 4 && y >= h.y0 - 4 && y <= h.y1 + 3) { setFreq(h.hz); return true; }
+    if (x >= h.x0 - 4 && x <= h.x1 + 4 && y >= h.y0 - 4 && y <= h.y1 + 3) { tuneToSpot(h.hz, h.txHz); return true; }
   }
   return false;
 }
@@ -2472,7 +2560,7 @@ void demoSpots() {
     {14067200, "VK2DEF", SP_CLUSTER, "", "CQ DX"}, {14075800, "K4SWL", SP_POTA, "FT8", "US-2843"},
     {14070400, "EA8ZZ", SP_RBN, "CW", "12 dB"}, {14078300, "W9XYZ", SP_CLUSTER, "FT8", "FT8 -12dB"},
     {14244000, "N0POT", SP_POTA, "SSB", "US-1234"}, {14025500, "VP8XYZ", SP_CLUSTER, "CW", "UP 1"}};
-  for (auto& d : D) spotAdd(d.hz, d.call, d.src, 3600000, d.mode, d.info);
+  for (auto& d : D) spotAdd(d.hz, d.call, d.src, 3600000, d.mode, d.info, d.src == SP_CLUSTER ? splitFromComment(d.info, d.hz) : 0);
 }
 
 // ============================================================================
@@ -3054,7 +3142,12 @@ void drawSub() {
   char b[20];
   snprintf(b, sizeof b, "STEP %s", stepShort(tuneStep).c_str());
   x = drawBadge(x, y, b, C_ACCENT, limit);
-  if (CTL[C_SPLIT].on) x = drawBadge(x, y, "SPLIT", C_AMBER, limit);
+  if (CTL[C_SPLIT].on) {
+    if (splitTxHz && rig.freq) {
+      snprintf(b, sizeof b, "SPLIT %+.1f", ((double)splitTxHz - (double)rig.freq) / 1000.0);
+      x = drawBadge(x, y, b, C_AMBER, limit);
+    } else x = drawBadge(x, y, "SPLIT", C_AMBER, limit);
+  }
   if (CTL[C_RIT].on) { snprintf(b, sizeof b, "RIT%+d", CTL[C_RIT].offset); x = drawBadge(x, y, b, C_AMBER, limit); }
   if (CTL[C_XIT].on) { snprintf(b, sizeof b, "XIT%+d", CTL[C_XIT].offset); x = drawBadge(x, y, b, C_AMBER, limit); }
   if (CTL[C_NR].on)    x = drawBadge(x, y, "NR", C_GREEN, limit);
@@ -3468,14 +3561,14 @@ void drawTitleBar(const char* title, const char* left, const char* right) {
 
 // ----- settings list (several pages) -----
 enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_FW, R_RESET, R_COUNT };
+                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB, R_FW, R_RESET, R_COUNT };
 // rows shown, in order (color inversion and red/blue swap only exist on SPI panels)
 #if HAL_PANEL_OPTS
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_FW, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB, R_FW, R_RESET};
 #else
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_FW, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB, R_FW, R_RESET};
 #endif
 const int SETUP_N = sizeof(SETUP_ORDER);
 const int SETUP_PER_PAGE = 6;
@@ -3496,7 +3589,7 @@ const char* setupLabel(int r) {
   static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "Rotation", "Calibrate touch",
                                         "Invert colors", "Swap red/blue", "Waterfall", "Span", "Flip IQ",
                                         "Peak hold", "WF black level", "WF contrast", "Band plan", "Distance",
-                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data", "Firmware",
+                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data", "Tuning knob", "Firmware",
                                         "Reset settings"};
   return LABELS[r];
 }
@@ -3534,6 +3627,7 @@ String setupValue(int r) {
     case R_DIM:    return S.dim ? String(DIM_MIN[S.dim]) + " min" : String("Never");
     case R_NIGHT:  return S.night ? "On" : "Off";
     case R_SOLAR:  return S.solar ? "On" : "Off";
+    case R_KNOB:   return knobRowText();
     case R_FW:     return otaRowText();
     case R_RESET: return (resetArmedAt && millis() - resetArmedAt < 4000) ? "Tap again" : "";
   }
@@ -4901,7 +4995,7 @@ bool txInBand(char* why, int cap) {
   const BpSeg* t = reg == 1 ? BP_R1 : (reg == 2 ? BP_R2 : BP_R3);
   int lo = 0, hi = 0;
   if (!isCwMode()) passbandHz(lo, hi);       // the signal's width around the dial
-  double f = rig.freq;
+  double f = (CTL[C_SPLIT].on && splitTxHz) ? splitTxHz : rig.freq;   // where we'd transmit
   if (bandPlanKind(t, f + lo) && bandPlanKind(t, f) && bandPlanKind(t, f + hi)) return true;
   snprintf(why, cap, "%.3f MHz: outside the band (Region %d)", f / 1e6, reg);
   return false;
@@ -5341,9 +5435,10 @@ void drawSpotList() {
     uint32_t mins = (now - sp.ms) / 60000;
     snprintf(age, sizeof age, "%lum", (unsigned long)mins);
     int aw = textW(tft, age, 1) + 6;
-    tft.setTextColor(C_DIM, bg);
+    tft.setTextColor(sp.txHz ? C_AMBER : C_DIM, bg);        // amber: tapping sets split
     tft.drawString(fitText(extra, L.W - ex - aw - 4, 1), ex, cy, 1);
     tft.setTextDatum(MR_DATUM);
+    tft.setTextColor(C_DIM, bg);
     tft.drawString(age, L.W - 4, cy, 1);
   }
   for (int k = 0; k < 2; k++) {
@@ -5396,7 +5491,7 @@ void onSpotListPress(int x, int y) {
   int r = (y - TITLE_H - 4) / SPL_ROW_H, i = splPage * splPerPage() + r;
   if (r < 0 || r >= splPerPage() || i >= splN || locked) return;
   const Spot& sp = splRows[i];
-  setFreq(sp.hz);
+  tuneToSpot(sp.hz, sp.txHz);
   const char* m = spotModeFor(sp);
   if (m && strcmp(m, curMode())) setMode(m);
   showMain();
@@ -5951,6 +6046,159 @@ void onCondPress(int x, int y) {
 }
 
 // ============================================================================
+// Tuning knob: a rotary encoder (KY-040 or similar) on spare GPIOs
+// ============================================================================
+// Turn: tune by the current step (faster spins take bigger strides), or adjust the control
+// whose panel is open. Press: next tuning step (10 Hz, 100 Hz, 1 kHz, 10 kHz). Hold: LOCK.
+const uint8_t KNOB_DIV[] = {4, 2, 1};       // encoder steps per click: full, half, quarter-step encoders
+volatile int32_t knobRaw = 0;
+volatile uint8_t knobAB = 0;
+int8_t knobPinA = -1, knobPinB = -1, knobPinSw = -1;
+bool knobOn = false;
+char knobMsg[64] = "";
+
+void IRAM_ATTR knobIsr() {
+  static const int8_t T[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
+  uint8_t ab = (uint8_t)((digitalRead(knobPinA) << 1) | digitalRead(knobPinB));
+  knobAB = (uint8_t)(((knobAB << 2) | ab) & 0x0F);
+  knobRaw += T[knobAB];
+}
+
+// Is this GPIO free for the knob on this board? Display, touch, flash and serial pins aren't.
+// Status LED pins may be taken: the LED then stops using them.
+bool knobPinFree(int p, char* why, int cap) {
+  if (p < 0) { snprintf(why, cap, "pin not set"); return false; }
+  static const int8_t USED[] = {
+#if HAL_KIND == HAL_SPI
+    LCD_SCLK, LCD_MOSI, LCD_MISO, LCD_CS, LCD_DC, LCD_RST, LCD_BL,
+#endif
+#if defined(TOUCH_XPT_SEP)
+    25, 32, 39, 33, 36,
+#endif
+#if defined(TOUCH_CS)
+    TOUCH_CS,
+#endif
+#if defined(TP_SDA)
+    TP_SDA, TP_SCL, TP_RST, TP_INT,
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    1, 3, 6, 7, 8, 9, 10, 11,                     // serial, flash
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+    19, 20, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,   // USB, flash and PSRAM
+#endif
+  };
+  for (int8_t u : USED) if (u >= 0 && u == p) { snprintf(why, cap, "GPIO %d is used by the display or touch", p); return false; }
+#if defined(CONFIG_IDF_TARGET_ESP32)
+  if (p > 39 || p == 20 || p == 24 || (p >= 28 && p <= 31)) { snprintf(why, cap, "GPIO %d doesn't exist", p); return false; }
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+  if (p > 48 || (p >= 22 && p <= 25)) { snprintf(why, cap, "GPIO %d doesn't exist", p); return false; }
+#endif
+  return true;
+}
+
+void knobEnd() {
+  if (knobOn) {
+    detachInterrupt(knobPinA);
+    detachInterrupt(knobPinB);
+  }
+  knobOn = false;
+  halLedBlocked = 0;
+}
+
+void knobBegin() {
+  knobEnd();
+  knobMsg[0] = 0;
+  if (!S.knob) return;
+  char why[48];
+  int pins[3] = {S.knA, S.knB, S.knSw};
+  for (int i = 0; i < 3; i++) {
+    if (i == 2 && pins[i] < 0) continue;          // the push button is optional
+    if (!knobPinFree(pins[i], why, sizeof why)) { snprintf(knobMsg, sizeof knobMsg, "%s: %s", i == 0 ? "A" : (i == 1 ? "B" : "button"), why); return; }
+    for (int j = 0; j < i; j++) if (pins[j] == pins[i]) { snprintf(knobMsg, sizeof knobMsg, "GPIO %d is set twice", pins[i]); return; }
+  }
+  knobPinA = S.knA; knobPinB = S.knB; knobPinSw = S.knSw;
+#if defined(LED_RGB3)
+  for (int p : pins) if (p == LED_R || p == LED_G || p == LED_B) halLedBlocked |= 1ULL << p;   // the knob wins
+#endif
+  // input-only pins (34-39 on the ESP32) have no pull-up: the encoder module must have its own
+  pinMode(knobPinA, INPUT_PULLUP);
+  pinMode(knobPinB, INPUT_PULLUP);
+  if (knobPinSw >= 0) pinMode(knobPinSw, INPUT_PULLUP);
+  knobAB = (uint8_t)((digitalRead(knobPinA) << 1) | digitalRead(knobPinB));
+  knobRaw = 0;
+  attachInterrupt(knobPinA, knobIsr, CHANGE);
+  attachInterrupt(knobPinB, knobIsr, CHANGE);
+  knobOn = true;
+  snprintf(knobMsg, sizeof knobMsg, "on: A %d, B %d, button %d", knobPinA, knobPinB, knobPinSw);
+}
+
+String knobRowText() {
+  if (S.knA < 0 || S.knB < 0) return "set pins on web page";
+  if (!S.knob) return "Off";
+  if (!knobOn) return "pin problem: see web page";
+  return "On";
+}
+
+// tune by n steps of the current step, snapping to it first (like the TUNE buttons)
+void knobTune(int n) {
+  if (locked || !n || !rig.freq) return;
+  int64_t f = rig.freq, st = tuneStep;
+  int64_t base = (f / st) * st;
+  if (f != base) { f = n > 0 ? base + st : base; n += n > 0 ? -1 : 1; }
+  f += (int64_t)n * st;
+  setFreq((uint32_t)constrain(f, (int64_t)100000, (int64_t)60000000));
+}
+
+void knobPoll() {
+  if (!knobOn) return;
+  int div = KNOB_DIV[S.knDiv];
+  noInterrupts();
+  int32_t raw = knobRaw;
+  int32_t clicks = raw / div;
+  knobRaw = raw - clicks * div;
+  interrupts();
+  if (S.knRev) clicks = -clicks;
+  if (clicks) {
+    lastActivity = millis();
+    if (dimmed) { wakeScreen(); clicks = 0; }       // the first turn only wakes the screen
+  }
+  if (clicks && screen == SCR_MAIN) {
+    static uint32_t lastAt = 0;
+    uint32_t now = millis();
+    if (now - lastAt < 40 && abs(clicks) >= 2) clicks *= 4;   // a fast spin covers more ground
+    lastAt = now;
+    if (panelCtl >= 0) {                            // the open control's panel
+      for (int i = 0; i < abs(clicks) && i < 20; i++) ctlStep(panelCtl, clicks > 0 ? 1 : -1);
+      panelTouched = millis();
+    } else knobTune(clicks);
+  }
+  // push button: debounced; short press = next step, hold = LOCK
+  if (knobPinSw < 0) return;
+  static bool down = false, held = false;
+  static uint32_t changedAt = 0, downAt = 0;
+  bool now = digitalRead(knobPinSw) == LOW;
+  uint32_t t = millis();
+  if (now != down && t - changedAt > 30) {
+    changedAt = t;
+    down = now;
+    if (down) { downAt = t; held = false; lastActivity = t; }
+    else if (!held && screen == SCR_MAIN) {
+      if (dimmed) { wakeScreen(); return; }
+      static const uint32_t STEPS[] = {10, 100, 1000, 10000};
+      int i = 0;
+      while (i < 4 && STEPS[i] != tuneStep) i++;
+      tuneStep = STEPS[(i + 1) % 4];
+      dHeader = dSub = dTiles = true;
+    }
+  }
+  if (down && !held && t - downAt > 700) {
+    held = true;
+    wakeScreen();
+    if (screen == SCR_MAIN) { locked = !locked; dHeader = dSub = dTiles = true; }
+  }
+}
+
+// ============================================================================
 // Touch
 // ============================================================================
 bool readTouch(int& x, int& y) {
@@ -6134,6 +6382,12 @@ void onSetupPress(int x, int y) {
       applyTheme(S.night);
       saveSettings();
       showSetup();
+      break;
+    case R_KNOB:
+      if (S.knA < 0 || S.knB < 0) break;           // pins first, on the web page
+      S.knob = !S.knob;
+      knobBegin();
+      drawSetupRow(R_KNOB);
       break;
     case R_SOLAR: S.solar = !S.solar; if (S.solar) solarWant = true; dSub = true; drawSetupRow(R_SOLAR); break;
     case R_FW:
@@ -6413,6 +6667,12 @@ void handleGetSettings() {
   j += S.night ? "true" : "false";
   j += ",\"solar\":";
   j += S.solar ? "true" : "false";
+  j += ",\"knob\":";
+  j += S.knob ? "true" : "false";
+  j += ",\"kna\":" + String(S.knA) + ",\"knb\":" + String(S.knB) + ",\"kns\":" + String(S.knSw);
+  j += ",\"kndiv\":" + String(S.knDiv) + ",\"knrev\":";
+  j += S.knRev ? "true" : "false";
+  j += ",\"knmsg\":\"" + jsonEsc(String(knobMsg)) + "\"";
   j += ",\"ota\":{\"supported\":";
   j += otaSupported() ? "true" : "false";
   j += ",\"state\":" + String(otaState) + ",\"remote\":\"" + jsonEsc(String(otaRemote)) + "\",\"msg\":\"" +
@@ -6486,6 +6746,15 @@ void handlePostSettings() {
   if (web.hasArg("bright")) { S.bright = constrain((int)web.arg("bright").toInt(), 0, 3); halSetBrightness(brightLevel()); }
   if (web.hasArg("dim"))    { S.dim = constrain((int)web.arg("dim").toInt(), 0, 5); wakeScreen(); }
   if (web.hasArg("night"))  { bool n = web.arg("night") == "1"; if (n != S.night) { S.night = n; themeDirty = true; } }
+  if (web.hasArg("knob") || web.hasArg("kna")) {
+    if (web.hasArg("knob"))  S.knob  = web.arg("knob") == "1";
+    if (web.hasArg("kna"))   S.knA   = constrain((int)web.arg("kna").toInt(), -1, 63);
+    if (web.hasArg("knb"))   S.knB   = constrain((int)web.arg("knb").toInt(), -1, 63);
+    if (web.hasArg("kns"))   S.knSw  = constrain((int)web.arg("kns").toInt(), -1, 63);
+    if (web.hasArg("kndiv")) S.knDiv = constrain((int)web.arg("kndiv").toInt(), 0, 2);
+    if (web.hasArg("knrev")) S.knRev = web.arg("knrev") == "1";
+    knobBegin();
+  }
   if (web.hasArg("solar"))  { bool o = web.arg("solar") == "1"; if (o && !S.solar) solarWant = true; S.solar = o; dSub = true; }
   if (web.hasArg("pota") || web.hasArg("cluster") || web.hasArg("chost")) {
     bool p = web.hasArg("pota") ? web.arg("pota") == "1" : S.pota;
@@ -6652,6 +6921,7 @@ void setup() {
 
   halBegin();                                       // panel, backlight and touch (display_hal.h)
   halSetBrightness(brightLevel());
+  if (!maint) knobBegin();
   if (maint) {                                      // update mode: no screen buffers, no radio link
     halSetRotation(S.rot);
     computeLayout(S.rot);
@@ -6743,6 +7013,7 @@ void loop() {
   if (screen == SCR_COND && (solarDirty || millis() - condDrawn > 60000)) drawCond();   // the grayline moves
   if (solarDirty && screen != SCR_COND) { solarDirty = false; if (screen == SCR_MAIN) dSub = true; }
   dimPoll();
+  knobPoll();
   if (themeDirty) { themeDirty = false; applyTheme(S.night); redrawCurrentScreen(); }
   if (otaDirty) { otaDirty = false; dSub = true; if (screen == SCR_SETUP) drawSetupRow(R_FW); }
   if (otaCheckReq && otaLowMem()) otaCheckLowMem();
