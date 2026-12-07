@@ -51,6 +51,7 @@
 #include "display_hal.h"
 #include "dash_types.h"
 #include "shot_page.h"
+#include "world_map.h"
 #if HAL_KIND == HAL_TAB5
 #include <ESP_HostedOTA.h>
 #endif
@@ -114,9 +115,20 @@ struct Settings {
   bool pota = true;         // POTA activator spots on the spectrum
   uint8_t cluster = 0;      // spot cluster: index into CLUSTER_NAME (0 = off)
   String clusterHost;       // "host:port" for the Custom cluster
+  uint8_t swrMax = 3;       // SWR guard: index into SWR_LIMIT (0 = off)
+  bool bandGuard = true;    // refuse to transmit outside the band plan
   String ftm[4];            // FT8/FT4/FT2 macros, "LABEL|text"
   float cal[6];             // raw -> landscape: lx = c0*rx + c1*ry + c2, ly = c3*rx + c4*ry + c5
 } S;
+
+// defined further down, used earlier
+extern char guardMsg[40];
+extern uint32_t guardAt;
+extern volatile int heardN;
+extern volatile bool heardWant, heardDirty;
+extern uint32_t heardAt;
+#define PSKR_MIN_GAP 300000UL                 // PSK Reporter asks for at most one query per 5 minutes
+const float SWR_LIMIT[] = {0, 2.0f, 2.5f, 3.0f};   // SWR guard settings (0 = off)
 
 void loadSettings() {
   prefs.begin("jesdr", true);
@@ -137,6 +149,8 @@ void loadSettings() {
   S.pota     = prefs.getBool("pota", true);
   S.cluster  = prefs.getUChar("cluster", 0);
   S.clusterHost = prefs.getString("chost", "dxc.nc7j.com:7373");
+  S.swrMax   = prefs.getUChar("swrmax", 3);
+  S.bandGuard = prefs.getBool("bguard", true);
   S.calValid = prefs.getBytes("cal", S.cal, sizeof(S.cal)) == sizeof(S.cal);
   for (int i = 0; i < 4; i++) {
     char k[6];
@@ -151,6 +165,7 @@ void loadSettings() {
   if (S.wfCon > 3) S.wfCon = 1;
   if (S.bandPlan > 4) S.bandPlan = 1;
   if (S.cluster > 4) S.cluster = 0;
+  if (S.swrMax > 3) S.swrMax = 3;
 }
 
 void saveSettings() {
@@ -172,6 +187,8 @@ void saveSettings() {
   prefs.putBool("pota", S.pota);
   prefs.putUChar("cluster", S.cluster);
   prefs.putString("chost", S.clusterHost);
+  prefs.putUChar("swrmax", S.swrMax);
+  prefs.putBool("bguard", S.bandGuard);
   for (int i = 0; i < 4; i++) {
     char k[6];
     snprintf(k, sizeof k, "ftm%d", i + 1);
@@ -316,7 +333,8 @@ bool dCtl = true, dPanel = false, scopeRepaint = false;
 // Operator controls: data
 // ============================================================================
 enum CtlId { C_VOL, C_IFG, C_AGC, C_FILTER, C_NR, C_NB, C_NOTCH, C_SQL, C_DRIVE,
-             C_MIC, C_COMP, C_MON, C_SPLIT, C_RIT, C_XIT, C_WPM, C_CWDEC, C_FT8, C_MACRO, C_COUNT };
+             C_MIC, C_COMP, C_MON, C_SPLIT, C_RIT, C_XIT, C_WPM, C_CWDEC, C_FT8, C_MACRO, C_ZERO, C_HEARD,
+             C_COUNT };
 
 Ctl CTL[C_COUNT] = {
   //  label     kind       name             min    max    step   unit
@@ -339,6 +357,8 @@ Ctl CTL[C_COUNT] = {
   {"CW DEC",  K_LOCAL,   "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"FT8",     K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"MACRO",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
+  {"ZERO",    K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
+  {"HEARD",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
 };
 
 // control pages; the CW set is used in CW / CWR
@@ -351,14 +371,14 @@ const Page PAGES_STD[] = {
 };
 const Page PAGES_CW[] = {
   {"RX",  {C_MACRO, C_VOL, C_IFG, C_FILTER}},
-  {"CW",  {C_CWDEC, C_WPM, C_RIT, C_MON}},
+  {"CW",  {C_CWDEC, C_ZERO, C_WPM, C_RIT}},
   {"DSP", {C_NR, C_NB, C_NOTCH, C_AGC}},
-  {"TX",  {C_DRIVE, C_COMP, C_XIT, C_SPLIT}},
+  {"TX",  {C_DRIVE, C_MON, C_XIT, C_SPLIT}},
 };
 const Page PAGES_DIG[] = {
   {"RX",  {C_FT8, C_MACRO, C_VOL, C_IFG}},
   {"DSP", {C_NR, C_NB, C_NOTCH, C_SQL}},
-  {"TX",  {C_DRIVE, C_MIC, C_COMP, C_MON}},
+  {"TX",  {C_HEARD, C_DRIVE, C_COMP, C_MON}},
   {"VFO", {C_SPLIT, C_RIT, C_XIT, C_AGC}},
 };
 const int NPAGES = 4;
@@ -1268,6 +1288,15 @@ String ctlValue(int id, bool longForm) {
       return cwLocked ? String(cwWpm()) + (longForm ? " wpm" : "w") : String("ON");
     case K_ACTION:
       if (id == C_MACRO) return macroSetName(false);
+      if (id == C_ZERO) {
+        double hz = zeroBeatHz();
+        if (!cwOn) return "OFF";
+        if (!hz) return "--";
+        char b[16];
+        snprintf(b, sizeof b, "%+d", (int)lround(hz - (double)rig.freq));
+        return String(b);
+      }
+      if (id == C_HEARD) return heardN ? String(heardN) : String("MAP");
       return ft8Count ? String(ft8Count) : String("--");
     case K_OFFSET: {
       if (!c.on && !longForm) return "OFF";
@@ -1282,7 +1311,7 @@ String ctlValue(int id, bool longForm) {
 bool ctlActive(int id) {
   const Ctl& c = CTL[id];
   if (c.kind == K_LOCAL)  return cwOn;
-  if (c.kind == K_ACTION) return id == C_FT8 && ft8Unseen;
+  if (c.kind == K_ACTION) return (id == C_FT8 && ft8Unseen) || (id == C_ZERO && cwOn && cwLocked);
   return (c.kind == K_FUNC || c.kind == K_TCIFUNC || c.kind == K_SPLIT || c.kind == K_OFFSET) && c.known && c.on;
 }
 
@@ -1418,8 +1447,11 @@ void ctlTap(int id) {
       updateIqWanted();
       scopeReset = true;
       break;
-    case K_ACTION:                                  // FT8 decode list / macros screen
-      if (id == C_MACRO) showMacros(); else showDecodes();
+    case K_ACTION:                                  // FT8 decode list / macros / map / zero-beat
+      if (id == C_MACRO) showMacros();
+      else if (id == C_HEARD) showHeard();
+      else if (id == C_ZERO) { zeroBeat(); dCtl = true; }
+      else showDecodes();
       return;
   }
   dCtl = dSub = true;
@@ -1844,6 +1876,17 @@ void clusterLine(const char* line, bool rbnFeed) {
   while (*end && *end != ' ' && k < 11) call[k++] = *end++;
   call[k] = 0;
   if (k < 3) return;
+  if (myCall[0] && !strcasecmp(call, myCall)) {      // someone spotted us
+    const char* db = strstr(end, " dB");
+    int snr = -99;
+    if (db) { const char* q = db; while (q > end && q[-1] == ' ') q--; while (q > end && (isdigit(q[-1]) || q[-1] == '-')) q--; snr = atoi(q); }
+    char spotter[16];
+    int sl = 0;
+    for (const char* q = line + 6; q < colon && sl < 15; q++) if (*q != ' ') spotter[sl++] = *q;
+    spotter[sl] = 0;
+    rbnHeardMe(spotter, khz, snr);
+    return;
+  }
   spotAdd((uint32_t)(khz * 1000 + 0.5), call, rbn ? SP_RBN : SP_CLUSTER, rbn ? 600000 : 900000);
 }
 
@@ -1881,6 +1924,21 @@ void spotTask(void*) {
         lastPota = millis();
         potaDial = rig.freq;
         potaPoll();
+      }
+    }
+    // PSK Reporter: when asked, and every 5 minutes while the map is open
+    bool autoHeard = screen == SCR_HEARD && heardAt && millis() - heardAt > PSKR_MIN_GAP;
+    if (heardWant || autoHeard) {
+      if (!heardAt || millis() - heardAt >= PSKR_MIN_GAP) {
+        heardWant = false;
+        heardAt = millis();
+        if (!pskrPoll()) heardAt = millis() - PSKR_MIN_GAP + 30000;   // failed: allow a retry in 30 s
+      } else if (heardWant) {
+        heardWant = false;
+        char t[64];
+        snprintf(t, sizeof t, "PSK Reporter allows one query per 5 min: %d s to go",
+                 (int)((PSKR_MIN_GAP - (millis() - heardAt)) / 1000));
+        setHeardStatus(t);
       }
     }
     String hp = clusterHostPort();
@@ -1928,6 +1986,134 @@ void spotTask(void*) {
       loggedIn = true;
     }
   }
+}
+
+// ---- who heard me: PSK Reporter reception reports and RBN skimmers hearing our call ----
+const int HEARD_MAX = 100, RBN_HEARD_MAX = 16;
+HeardRx heard[HEARD_MAX];
+volatile int heardN = 0;
+HeardRx rbnHeard[RBN_HEARD_MAX];
+int rbnHeardN = 0;
+portMUX_TYPE heardMux = portMUX_INITIALIZER_UNLOCKED;
+char heardStatus[64] = "tap Update to ask PSK Reporter";
+volatile bool heardWant = false, heardDirty = false;
+uint32_t heardAt = 0;                         // last PSK Reporter query, millis()
+
+void setHeardStatus(const char* t) {
+  strncpy(heardStatus, t, sizeof heardStatus - 1);
+  heardStatus[sizeof heardStatus - 1] = 0;
+  heardDirty = true;
+}
+
+// an RBN skimmer reported our own call (from the RBN feed of the spot cluster)
+void rbnHeardMe(const char* skimmer, double khz, int snr) {
+  char call[12];
+  int k = 0;
+  for (const char* p = skimmer; *p && *p != '-' && *p != ':' && k < 11; p++) call[k++] = *p;
+  call[k] = 0;
+  portENTER_CRITICAL(&heardMux);
+  int slot = -1;
+  for (int i = 0; i < rbnHeardN; i++) if (!strcmp(rbnHeard[i].call, call)) slot = i;
+  if (slot < 0) {
+    if (rbnHeardN < RBN_HEARD_MAX) slot = rbnHeardN++;
+    else { slot = 0; for (int i = 1; i < rbnHeardN; i++) if (rbnHeard[i].ms < rbnHeard[slot].ms) slot = i; }
+  }
+  HeardRx& h = rbnHeard[slot];
+  strcpy(h.call, call);
+  h.lat = h.lon = NAN;
+  h.snr = snr;
+  h.hz = (uint32_t)(khz * 1000 + 0.5);
+  h.ms = millis();
+  strcpy(h.mode, "CW");
+  portEXIT_CRITICAL(&heardMux);
+  heardDirty = true;
+}
+
+// PSK Reporter: who received our call sign in the last 30 minutes (streamed XML)
+bool pskrPoll() {
+  if (!myCall[0]) { setHeardStatus("waiting for your call sign from jeSDR"); return false; }
+  if (ESP.getMaxAllocHeap() < 40000) { setHeardStatus("not enough free memory right now, retrying"); return false; }
+  setHeardStatus("asking PSK Reporter...");
+  WiFiClientSecure c;
+  c.setInsecure();
+  c.setTimeout(10);
+  if (!c.connect("retrieve.pskreporter.info", 443)) { setHeardStatus("can't reach PSK Reporter"); return false; }
+  char req[256];
+  snprintf(req, sizeof req,
+           "GET /query?senderCallsign=%s&flowStartSeconds=-1800&rronly=1&noactive=1&appcontact=jeSDR-Companion-Display HTTP/1.0\r\n"
+           "Host: retrieve.pskreporter.info\r\nUser-Agent: jeSDR-Companion-Display\r\nConnection: close\r\n\r\n", myCall);
+  c.print(req);
+  HeardRx* tmp = (HeardRx*)malloc(HEARD_MAX * sizeof(HeardRx));   // only while fetching
+  if (!tmp) { c.stop(); setHeardStatus("not enough free memory right now"); return false; }
+  int n = 0;
+  uint32_t t0 = millis();
+  // tiny attribute scanner: <receptionReport name="value" ... />
+  char tag[20], name[24], val[24];
+  int tl = 0, nl = 0, vl = 0, state = 0;    // 0 text, 1 tag name, 2 attr name, 3 attr value
+  bool inReport = false, quoted = false;
+  HeardRx cur;
+  char loc[8] = "";
+  int body = 0;
+  while (millis() - t0 < 20000) {
+    if (!c.available()) { if (!c.connected()) break; vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+    char ch = c.read();
+    if (body < 2) { if (ch == '\n') body++; else if (ch != '\r') body = 0; continue; }   // skip headers
+    switch (state) {
+      case 0:
+        if (ch == '<') { state = 1; tl = 0; }
+        break;
+      case 1:
+        if (ch == ' ' || ch == '/' || ch == '>') {
+          tag[tl] = 0;
+          inReport = !strcmp(tag, "receptionReport");
+          if (inReport) { memset(&cur, 0, sizeof cur); cur.lat = cur.lon = NAN; cur.snr = -99; loc[0] = 0; }
+          state = ch == ' ' ? 2 : 0;
+          nl = 0;
+        } else if (tl < (int)sizeof tag - 1) tag[tl++] = ch;
+        break;
+      case 2:
+        if (ch == '=') { name[nl] = 0; state = 3; vl = 0; quoted = false; }
+        else if (ch == '>') {                     // end of the tag
+          if (inReport && cur.call[0] && n < HEARD_MAX) {
+            double la, lo;
+            if (gridToLatLon(loc, la, lo)) { cur.lat = la; cur.lon = lo; }
+            bool dup = false;
+            for (int i = 0; i < n && !dup; i++)
+              if (!strcmp(tmp[i].call, cur.call)) { dup = true; if (cur.snr > tmp[i].snr) tmp[i].snr = cur.snr; }
+            if (!dup) { cur.ms = millis(); tmp[n++] = cur; }
+          }
+          inReport = false;
+          state = 0;
+        } else if (ch != ' ' && ch != '/' && nl < (int)sizeof name - 1) name[nl++] = ch;
+        break;
+      case 3:
+        if (!quoted) { if (ch == '"') quoted = true; break; }
+        if (ch == '"') {
+          val[vl] = 0;
+          if (inReport) {
+            if (!strcmp(name, "receiverCallsign")) { strncpy(cur.call, val, 11); cur.call[11] = 0; }
+            else if (!strcmp(name, "receiverLocator")) { strncpy(loc, val, 7); loc[7] = 0; }
+            else if (!strcmp(name, "sNR")) cur.snr = atoi(val);
+            else if (!strcmp(name, "frequency")) cur.hz = strtoul(val, nullptr, 10);
+            else if (!strcmp(name, "mode")) { strncpy(cur.mode, val, 5); cur.mode[5] = 0; }
+          }
+          state = 2;
+          nl = 0;
+        } else if (vl < (int)sizeof val - 1) val[vl++] = ch;
+        break;
+    }
+  }
+  c.stop();
+  portENTER_CRITICAL(&heardMux);
+  memcpy(heard, tmp, n * sizeof(HeardRx));
+  heardN = n;
+  portEXIT_CRITICAL(&heardMux);
+  free(tmp);
+  char t[64];
+  if (n) snprintf(t, sizeof t, "PSK Reporter: %d station%s, last 30 min", n, n == 1 ? "" : "s");
+  else snprintf(t, sizeof t, "PSK Reporter: nobody in the last 30 min");
+  setHeardStatus(t);
+  return true;
 }
 
 // labels drawn on the spectrum this frame, for tap-to-tune
@@ -2550,7 +2736,8 @@ void drawSub() {
   tft.setTextColor(C_DIM, C_BG);
   x += 10 + tft.drawString(lbl, x + 10, y, 1) + 6;
 
-  // status badges
+  // status badges (a TX guard warning comes first so it always fits)
+  if (guardAt) x = drawBadge(x, y, guardMsg, C_RED, limit);
   char b[20];
   snprintf(b, sizeof b, "STEP %s", stepShort(tuneStep).c_str());
   x = drawBadge(x, y, b, C_ACCENT, limit);
@@ -2949,14 +3136,14 @@ void drawTitleBar(const char* title, const char* left, const char* right) {
 
 // ----- settings list (several pages) -----
 enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_RESET, R_COUNT };
+                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_RESET, R_COUNT };
 // rows shown, in order (color inversion and red/blue swap only exist on SPI panels)
 #if HAL_PANEL_OPTS
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_RESET};
 #else
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_RESET};
 #endif
 const int SETUP_N = sizeof(SETUP_ORDER);
 const int SETUP_PER_PAGE = 6;
@@ -2977,7 +3164,7 @@ const char* setupLabel(int r) {
   static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "Rotation", "Calibrate touch",
                                         "Invert colors", "Swap red/blue", "Waterfall", "Span", "Flip IQ",
                                         "Peak hold", "WF black level", "WF contrast", "Band plan", "Distance",
-                                        "POTA spots", "Spot cluster",
+                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard",
                                         "Reset settings"};
   return LABELS[r];
 }
@@ -3004,6 +3191,13 @@ String setupValue(int r) {
     case R_UNITS: return S.miles ? "Miles" : "Kilometers";
     case R_POTA:  return S.pota ? "On" : "Off";
     case R_CLUSTER: return CLUSTER_NAME[S.cluster];
+    case R_SWRMAX: {
+      if (!S.swrMax) return "Off";
+      char b[20];
+      snprintf(b, sizeof b, "Stop above %.1f", SWR_LIMIT[S.swrMax]);
+      return String(b);
+    }
+    case R_BGUARD: return S.bandGuard ? "On" : "Off";
     case R_RESET: return (resetArmedAt && millis() - resetArmedAt < 4000) ? "Tap again" : "";
   }
   return "";
@@ -3856,7 +4050,11 @@ void onDecodesPress(int x, int y) {
         if (i == 0) {                               // ANSWER: jeSDR calls this station
           if (DEMO_MODE) setDecStatus("demo: would answer");
           else if (!wsjtFromPort) setDecStatus("no packets from jeSDR yet");
-          else { sendWsjtReply(d); char t[48]; snprintf(t, sizeof t, "answering: %.36s", d.msg); setDecStatus(t); }
+          else {
+            char t[48];
+            if (!txAllowed(t, sizeof t)) setDecStatus(t);
+            else { sendWsjtReply(d); snprintf(t, sizeof t, "answering: %.36s", d.msg); setDecStatus(t); }
+          }
         } else if (i == 1) {                        // HALT
           consoleQueue("ft8 halt");
           setDecStatus("halt sent");
@@ -3982,6 +4180,8 @@ void modeLower(char* out, int cap) {
 // send text in the current mode (macro or typed)
 void macroSendText(const char* text) {
   if (!DEMO_MODE && !consoleOk) { setMacroStatus("jeSDR console not reachable"); return; }
+  char why[48];
+  if (!txAllowed(why, sizeof why)) { setMacroStatus(why); return; }
   char cmd[160], m[8];
   int ms = macroSet();
   if (ms == MS_CW) {
@@ -4050,6 +4250,12 @@ Rect dxRstRect() {
 Rect macroTypeBtn() {
   int w = L.portrait ? 64 : 76;
   Rect r = {2, (int16_t)(L.H - MAC_BOT_H), (int16_t)w, (int16_t)(MAC_BOT_H - 2)};
+  return r;
+}
+
+Rect macroMapBtn() {
+  int w = L.portrait ? 52 : 64;
+  Rect r = {(int16_t)(L.W - w - 2), (int16_t)(L.H - MAC_BOT_H), (int16_t)w, (int16_t)(MAC_BOT_H - 2)};
   return r;
 }
 
@@ -4136,7 +4342,13 @@ void drawMacroBottom() {
     tft.setTextColor(C_BG, C_ACCENT);
   }
   tft.drawString(ft ? (ftEdit ? "DONE" : "EDIT") : "TYPE", r.x + r.w / 2, r.y + r.h / 2, 2);
-  int sx = r.x + r.w + 6, sw = L.W - sx - 2;
+  Rect mb = macroMapBtn();                         // who heard me
+  tft.fillRoundRect(mb.x, mb.y, mb.w, mb.h, 5, C_PANEL);
+  tft.drawRoundRect(mb.x, mb.y, mb.w, mb.h, 5, C_ACCENT);
+  tft.setTextColor(C_ACCENT, C_PANEL);
+  tft.drawString("MAP", mb.x + mb.w / 2, mb.y + mb.h / 2, 2);
+  tft.setTextDatum(MC_DATUM);
+  int sx = r.x + r.w + 6, sw = mb.x - sx - 4;
   tft.setTextDatum(ML_DATUM);
   tft.setTextColor(macroStatus[0] ? C_TEXT : C_DIM, C_BG);
   String st = macroStatus[0] ? String(macroStatus) : String(macroCanType() ? "tap a macro or TYPE" : "");
@@ -4218,6 +4430,9 @@ void onMacroCell(int i) {
   bool hot;
   if (!macroCellInfo(i, label, sizeof label, preview, sizeof preview, hot)) return;
   char status[64];
+  // FT CQ / hunt on / free text and the voice keyer transmit; HALT, hunt off and DECODES don't
+  bool txCell = (macroSet() == MS_FT && (i == 0 || (i == 2 && !ftHunt) || (i >= 4 && !ftEdit))) || macroSet() == MS_VOICE;
+  if (txCell && !txAllowed(status, sizeof status)) { setMacroStatus(status); drawMacros(); return; }
   switch (macroSet()) {
     case MS_CW: case MS_TEXT: {
       const char* raw = macroSet() == MS_CW ? cwMacro[i] : rtMacro[i];
@@ -4281,6 +4496,7 @@ void onMacrosPress(int x, int y) {
     if (inRect(x, y, dxCallRect())) { showKeyboard(KT_DXCALL, "Call sign of the station you're working", dxCall); return; }
     if (inRect(x, y, dxRstRect())) { showKeyboard(KT_RST, "Report to send ({RST})", dxRst); return; }
   }
+  if (inRect(x, y, macroMapBtn())) { showHeard(); return; }
   if (inRect(x, y, macroTypeBtn()) && macroSet() == MS_FT) {
     ftEdit = !ftEdit;
     macroStatus[0] = 0;
@@ -4295,6 +4511,286 @@ void onMacrosPress(int x, int y) {
   if (ms == MS_NONE || ms == MS_JS8) return;
   for (int i = 0; i < 8; i++)
     if (inRect(x, y, macroCell(i))) { onMacroCell(i); return; }
+}
+
+// ============================================================================
+// CW zero-beat: tune the dial onto the signal the CW decoder is following
+// ============================================================================
+double zeroBeatHz() {
+  float tone = cwToneHz;
+  if (!cwOn || isnan(tone) || !rig.freq) return 0;
+  double center = ddsHz > 0 ? (double)ddsHz : (double)rig.freq;
+  return center + (S.inv ? -tone : tone);
+}
+
+void zeroBeat() {
+  if (locked) return;
+  if (!cwOn) {                                // first tap turns the decoder on
+    cwOn = true;
+    updateIqWanted();
+    scopeReset = true;
+    return;
+  }
+  double hz = zeroBeatHz();
+  if (hz > 0) setFreq((uint32_t)(hz / 10 + 0.5) * 10);
+}
+
+// ============================================================================
+// TX guard: SWR limit while transmitting, band check before a macro transmits
+// ============================================================================
+char guardMsg[40] = "";
+uint32_t guardAt = 0;                         // declared early (drawSub shows the notice)
+
+void guardNotice(const char* t) {
+  strncpy(guardMsg, t, sizeof guardMsg - 1);
+  guardMsg[sizeof guardMsg - 1] = 0;
+  guardAt = millis();
+  dSub = true;
+}
+
+// true if a transmission on the dial, in the current mode, stays inside the band plan
+bool txInBand(char* why, int cap) {
+  if (!S.bandGuard || !rig.freq) return true;
+  int reg = S.bandPlan >= 2 ? S.bandPlan - 1 : regionFromGrid(myGrid);
+  const BpSeg* t = reg == 1 ? BP_R1 : (reg == 2 ? BP_R2 : BP_R3);
+  int lo = 0, hi = 0;
+  if (!isCwMode()) passbandHz(lo, hi);       // the signal's width around the dial
+  double f = rig.freq;
+  if (bandPlanKind(t, f + lo) && bandPlanKind(t, f) && bandPlanKind(t, f + hi)) return true;
+  snprintf(why, cap, "%.3f MHz: outside the band (Region %d)", f / 1e6, reg);
+  return false;
+}
+
+// called before any transmitting macro or ANSWER; false (with a reason) to refuse
+bool txAllowed(char* why, int cap) {
+  if (!txInBand(why, cap)) return false;
+  return true;
+}
+
+void swrGuardPoll() {
+  static uint32_t overSince = 0;
+  static bool tripped = false;
+  if (guardAt && millis() - guardAt > 8000) { guardAt = 0; dSub = true; }
+  if (!rig.ptt) { overSince = 0; tripped = false; return; }
+  float lim = SWR_LIMIT[S.swrMax];
+  if (!lim || tripped || rig.swr <= 0) return;
+  if (rig.swr <= lim) { overSince = 0; return; }
+  if (!overSince) { overSince = millis(); return; }
+  if (millis() - overSince < 300) return;     // two readings over the limit
+  tripped = true;
+  macroStop();                                // stop whatever was sending
+  if (!DEMO_MODE) rigSet("T 0");              // and drop PTT
+  char t[40];
+  snprintf(t, sizeof t, "SWR %.1f: TX STOPPED", rig.swr);
+  guardNotice(t);
+  setMacroStatus(t);
+}
+
+// ============================================================================
+// Who heard me: a world map of PSK Reporter receivers, plus RBN skimmers
+// ============================================================================
+const int HEARD_FOOT_H = 30;
+HeardRx heardSnap[HEARD_MAX];                 // one copy for drawing (the fetch runs on the other core)
+
+int heardCopy() {
+  portENTER_CRITICAL(&heardMux);
+  int n = heardN;
+  memcpy(heardSnap, heard, n * sizeof(HeardRx));
+  portEXIT_CRITICAL(&heardMux);
+  return n;
+}
+
+Rect heardMapRect() {
+  int top = TITLE_H + 2, avail = L.H - top - HEARD_FOOT_H - 2;
+  int w = L.W, h = w / 2;
+  if (h > avail) { h = avail; w = h * 2; }
+  Rect r = {(int16_t)((L.W - w) / 2), (int16_t)top, (int16_t)w, (int16_t)h};
+  return r;
+}
+
+void heardToXY(const Rect& m, double lat, double lon, int& x, int& y) {
+  x = m.x + (int)((lon + 180.0) * m.w / 360.0);
+  y = m.y + (int)((90.0 - lat) * m.h / 180.0);
+}
+
+uint16_t snrColor(int snr) { return snr >= -5 ? C_GREEN : (snr >= -15 ? C_AMBER : C_RED); }
+
+double gcKm(double la1, double lo1, double la2, double lo2) {
+  const double d2r = M_PI / 180.0;
+  double p1 = la1 * d2r, p2 = la2 * d2r, dl = (lo2 - lo1) * d2r;
+  double a = sin((p2 - p1) / 2) * sin((p2 - p1) / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2);
+  return 2 * 6371.0 * atan2(sqrt(a), sqrt(1 - a));
+}
+
+void drawHeardMap() {
+  Rect m = heardMapRect();
+  const uint16_t SEA = rgb(13, 19, 27), LAND = rgb(42, 56, 70);
+  for (int py = 0; py < m.h; py++) {
+    int li = py * WORLD_H / m.h;
+    int runX = 0;
+    bool runLand = worldLand(0, li);
+    for (int px = 1; px <= m.w; px++) {
+      bool land = px < m.w ? worldLand(px * WORLD_W / m.w, li) : !runLand;
+      if (land != runLand) {
+        tft.drawFastHLine(m.x + runX, m.y + py, px - runX, runLand ? LAND : SEA);
+        runX = px;
+        runLand = land;
+      }
+    }
+  }
+  for (int lon = -150; lon < 180; lon += 30) {          // graticule, 30 degrees
+    int x = m.x + (lon + 180) * m.w / 360;
+    for (int y = m.y; y < m.y + m.h; y += 3) tft.drawPixel(x, y, C_GRID);
+  }
+  for (int lat = -60; lat <= 60; lat += 30) {
+    int y = m.y + (90 - lat) * m.h / 180;
+    for (int x = m.x; x < m.x + m.w; x += 3) tft.drawPixel(x, y, C_GRID);
+  }
+  tft.drawRect(m.x, m.y, m.w, m.h, C_EDGE);
+
+  int n = heardCopy();
+  HeardRx* snap = heardSnap;
+  int r = m.w >= 600 ? 3 : 2;
+  for (int i = 0; i < n; i++) {                        // weakest first, so strong ones end on top
+    int best = -1;
+    for (int j = 0; j < n; j++) if (snap[j].hz != 1 && (best < 0 || snap[j].snr < snap[best].snr)) best = j;
+    if (best < 0) break;
+    HeardRx& h = snap[best];
+    if (!isnan(h.lat)) {
+      int x, y;
+      heardToXY(m, h.lat, h.lon, x, y);
+      tft.fillCircle(x, y, r, snrColor(h.snr));
+      tft.drawCircle(x, y, r, C_BG);
+    }
+    h.hz = 1;                                          // drawn
+  }
+  double la, lo;
+  if (gridToLatLon(myGrid, la, lo)) {                  // our own station
+    int x, y;
+    heardToXY(m, la, lo, x, y);
+    tft.drawFastHLine(x - 5, y, 11, C_TEXT);
+    tft.drawFastVLine(x, y - 5, 11, C_TEXT);
+    tft.drawCircle(x, y, 3, rgb(253, 208, 3));
+  }
+}
+
+void drawHeardFooter() {
+  int y = L.H - HEARD_FOOT_H;
+  tft.fillRect(0, y, L.W, HEARD_FOOT_H, C_BG);
+  tft.setTextDatum(ML_DATUM);
+  int n = heardCopy();
+  HeardRx* snap = heardSnap;
+  HeardRx rb[RBN_HEARD_MAX];
+  portENTER_CRITICAL(&heardMux);
+  int nr = rbnHeardN;
+  memcpy(rb, rbnHeard, nr * sizeof(HeardRx));
+  portEXIT_CRITICAL(&heardMux);
+  char line[120];
+  double la, lo;
+  bool me = gridToLatLon(myGrid, la, lo);
+  int far = -1;
+  double farKm = 0;
+  for (int i = 0; i < n && me; i++) {
+    if (isnan(snap[i].lat)) continue;
+    double km = gcKm(la, lo, snap[i].lat, snap[i].lon);
+    if (km > farKm) { farKm = km; far = i; }
+  }
+  if (far >= 0) {
+    double d = S.miles ? farKm * 0.621371 : farKm;
+    snprintf(line, sizeof line, "%d heard you   farthest %s %d %s (%d dB)", n, snap[far].call, (int)lround(d),
+             S.miles ? "mi" : "km", snap[far].snr);
+  } else {
+    snprintf(line, sizeof line, "%s", heardStatus);
+  }
+  tft.setTextColor(n ? C_TEXT : C_DIM, C_BG);
+  tft.drawString(fitText(line, L.W - 8, 1), 4, y + 8, 1);
+  // second line: RBN skimmers that heard our CW, strongest first
+  uint32_t now = millis();
+  int o = 0;
+  line[0] = 0;
+  for (int k = 0; k < nr && o < 100; k++) {
+    int best = -1;
+    for (int j = 0; j < nr; j++)
+      if (rb[j].hz && now - rb[j].ms < 1800000 && (best < 0 || rb[j].snr > rb[best].snr)) best = j;
+    if (best < 0) break;
+    o += snprintf(line + o, sizeof line - o, "%s%s %ddB", o ? "  " : "RBN: ", rb[best].call, rb[best].snr);
+    rb[best].hz = 0;
+  }
+  if (!line[0]) snprintf(line, sizeof line, "%s", far >= 0 ? heardStatus : (S.cluster == 2 || S.cluster == 3 ?
+                         "RBN: no skimmer has heard you yet" : "RBN: set Spot cluster to RBN to see CW skimmers"));
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString(fitText(line, L.W - 8, 1), 4, y + 21, 1);
+}
+
+// in portrait there is room under the map: the stations, farthest first
+void drawHeardList() {
+  Rect m = heardMapRect();
+  int top = m.y + m.h + 6, bot = L.H - HEARD_FOOT_H - 2, rh = 12;
+  if (bot - top < rh * 2) return;
+  tft.fillRect(0, top - 2, L.W, bot - top + 2, C_BG);
+  double la, lo;
+  if (!gridToLatLon(myGrid, la, lo)) return;
+  static float km[HEARD_MAX];
+  int n = heardCopy();
+  HeardRx* snap = heardSnap;
+  for (int i = 0; i < n; i++) km[i] = isnan(snap[i].lat) ? -1 : gcKm(la, lo, snap[i].lat, snap[i].lon);
+  int rows = (bot - top) / rh;
+  tft.setTextDatum(TL_DATUM);
+  for (int r = 0; r < rows; r++) {
+    int best = -1;
+    for (int j = 0; j < n; j++) if (km[j] >= 0 && (best < 0 || km[j] > km[best])) best = j;
+    if (best < 0) break;
+    char line[48];
+    double d = S.miles ? km[best] * 0.621371 : km[best];
+    snprintf(line, sizeof line, "%-10s %6d %s %4d dB %s", snap[best].call, (int)lround(d), S.miles ? "mi" : "km",
+             snap[best].snr, snap[best].mode);
+    tft.setTextColor(snrColor(snap[best].snr), C_BG);
+    tft.drawString(line, 6, top + r * rh, 1);
+    km[best] = -1;
+  }
+}
+
+void drawHeard() {
+  heardDirty = false;
+  drawHeardMap();
+  drawHeardList();
+  drawHeardFooter();
+}
+
+void showHeard() {
+  screen = SCR_HEARD;
+  panelCtl = -1;
+  tft.fillScreen(C_BG);
+  drawTitleBar("Heard me", "Close", "Update");
+  if (!heardAt) heardWant = true;              // first visit: ask right away
+  drawHeard();
+}
+
+void onHeardPress(int x, int y) {
+  if (y >= TITLE_H) return;
+  if (x < 72) showMain();
+  else if (x > L.W - 72) { heardWant = true; setHeardStatus("update requested"); drawHeardFooter(); }
+}
+
+void demoHeard() {
+  const struct { const char* call; const char* grid; int snr; } D[] = {
+    {"DL1ABC", "JO62QM", -14}, {"G4HIJ", "IO91WM", -9}, {"VK2DEF", "QF56OD", -21}, {"JA1QRZ", "PM95VQ", -17},
+    {"K1ABC", "FN42AX", 4}, {"W6XYZ", "CM87UX", -3}, {"PY2AA", "GG66RM", -12}, {"ZS6CCY", "KG44DE", -19},
+    {"KH6LC", "BL11AQ", -15}, {"EA8ZZ", "IL18AA", -6}, {"VE3NEA", "FN03GV", 2}, {"LU1XX", "GF05TJ", -11}};
+  heardN = 0;
+  for (auto& d : D) {
+    HeardRx& h = heard[heardN++];
+    strcpy(h.call, d.call);
+    double la, lo;
+    gridToLatLon(d.grid, la, lo);
+    h.lat = la; h.lon = lo; h.snr = d.snr; h.hz = 14075000; h.ms = millis();
+    strcpy(h.mode, "FT8");
+  }
+  rbnHeardMe("W3LPL-#", 14025.0, 24);
+  rbnHeardMe("K9LC-#", 14025.0, 18);
+  rbnHeardMe("DK8NE-#", 14025.0, 7);
+  heardAt = millis();
+  setHeardStatus("demo data");
 }
 
 // ============================================================================
@@ -4398,6 +4894,7 @@ void onMainPress(Target t, int x, int y) {
     case T_SCOPE:
       if (wfMode() && !locked) {                    // tap to tune
         if (y - L.scoY < L.specH && spotTap(x, y - L.scoY)) break;   // on a spot: its exact frequency
+        if (cwOn && y - L.scoY >= L.scoH - CW_STRIP_H) { zeroBeat(); break; }   // CW text strip: zero-beat
         float off = (x - L.W / 2) * (float)SPANS[S.spanIdx] / L.W;
         uint32_t f = (uint32_t)((int64_t)rig.freq + (int64_t)off);
         setFreq((f + 5) / 10 * 10);
@@ -4465,6 +4962,8 @@ void onSetupPress(int x, int y) {
     case R_BPLAN: S.bandPlan = (S.bandPlan + 1) % 5; drawSetupRow(R_BPLAN); break;
     case R_UNITS: S.miles = !S.miles; drawSetupRow(R_UNITS); break;
     case R_POTA:  S.pota = !S.pota; spotRestart = true; drawSetupRow(R_POTA); break;
+    case R_SWRMAX: S.swrMax = (S.swrMax + 1) % 4; drawSetupRow(R_SWRMAX); break;
+    case R_BGUARD: S.bandGuard = !S.bandGuard; drawSetupRow(R_BGUARD); break;
     case R_CLUSTER:
       S.cluster = (S.cluster + 1) % 5;
       if (S.cluster == 4 && !S.clusterHost.length()) S.cluster = 0;    // Custom needs a host (web page)
@@ -4555,6 +5054,7 @@ void handleTouch() {
         case SCR_CAL:   onCalPress(x, y); break;
         case SCR_DECODES: onDecodesPress(x, y); break;
         case SCR_MACROS:  onMacrosPress(x, y); break;
+        case SCR_HEARD:   onHeardPress(x, y); break;
       }
     } else if (screen == SCR_CAL && calStep >= 4 && y > TITLE_H) {
       tft.fillCircle(x, y, 2, C_ACCENT);              // touch test: draw while dragging
@@ -4672,6 +5172,7 @@ void redrawCurrentScreen() {
     case SCR_SETUP:   showSetup(); break;
     case SCR_DECODES: showDecodes(); break;
     case SCR_MACROS:  showMacros(); break;
+    case SCR_HEARD:   showHeard(); break;
     default:          showMain(); break;
   }
 }
@@ -4711,6 +5212,9 @@ void handleGetSettings() {
   j += ",\"cluster\":" + String(S.cluster);
   j += ",\"chost\":\"" + jsonEsc(S.clusterHost) + "\"";
   j += ",\"spotstatus\":\"" + jsonEsc(String(spotStatus)) + "\"";
+  j += ",\"swrmax\":" + String(S.swrMax);
+  j += ",\"bguard\":";
+  j += S.bandGuard ? "true" : "false";
   j += ",\"ftm\":[";
   for (int i = 0; i < 4; i++) {
     if (i) j += ",";
@@ -4775,6 +5279,8 @@ void handlePostSettings() {
   if (web.hasArg("wfcon")) S.wfCon    = constrain((int)web.arg("wfcon").toInt(), 0, 3);
   if (web.hasArg("bplan")) S.bandPlan = constrain((int)web.arg("bplan").toInt(), 0, 4);
   if (web.hasArg("miles")) S.miles    = web.arg("miles") == "1";
+  if (web.hasArg("swrmax")) S.swrMax  = constrain((int)web.arg("swrmax").toInt(), 0, 3);
+  if (web.hasArg("bguard")) S.bandGuard = web.arg("bguard") == "1";
   if (web.hasArg("pota") || web.hasArg("cluster") || web.hasArg("chost")) {
     bool p = web.hasArg("pota") ? web.arg("pota") == "1" : S.pota;
     int c = web.hasArg("cluster") ? constrain((int)web.arg("cluster").toInt(), 0, 4) : S.cluster;
@@ -4918,7 +5424,7 @@ void setup() {
   for (int i = 0; i < NBANDS; i++) bandMem[i] = BANDS[i].def;
   for (int i = 0; i < HIST; i++) { hist[i] = DB_MIN; histTx[i] = false; }
   for (int i = 0; i < C_COUNT; i++) CTL[i].isFloat = CTL[i].maxV <= 1.0f;
-  if (DEMO_MODE) { demoControls(); strcpy(myCall, "N0CALL"); strcpy(myGrid, "EM15"); demoSpots(); }
+  if (DEMO_MODE) { demoControls(); strcpy(myCall, "N0CALL"); strcpy(myGrid, "EM15"); demoSpots(); demoHeard(); }
   for (int i = 0; i < FFT_N; i++) win[i] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * i / (FFT_N - 1)));
 
   // escape hatch during the splash:
@@ -4986,7 +5492,9 @@ void loop() {
   pollSerialCmd();
   pollWeb();
 
-  if (screen == SCR_MAIN || screen == SCR_MACROS || screen == SCR_DECODES) pollRig();
+  if (screen == SCR_MAIN || screen == SCR_MACROS || screen == SCR_DECODES || screen == SCR_HEARD) pollRig();
+  swrGuardPoll();
+  if (screen == SCR_HEARD && heardDirty) drawHeard();
 
   // waterfall lines
   if (DEMO_MODE) {

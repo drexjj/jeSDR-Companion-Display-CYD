@@ -106,6 +106,23 @@ Notes on the new boards:
       skimmers, RBN digital (FT8 / FT4), or a custom `host:port` set on the web page. The display logs
       in with your callsign from jeSDR. Cluster spots stay 15 minutes, RBN spots 10.
     - Spots need the display's Wi-Fi to reach the internet. The web page shows the feed's status.
+- **CW zero-beat**: in CW, the **ZERO** tile (CW page) shows how far the decoded signal is from your dial,
+  and tapping it tunes onto the signal. Tapping the CW text strip under the waterfall does the same. If the
+  CW decoder is off, the first tap turns it on.
+- **TX guard**:
+  - **SWR guard** (SETUP, default "stop above 3.0"): if the SWR stays over the limit for two readings while
+    transmitting, the display stops the macro, drops PTT and shows a red notice in the status line. It
+    watches every transmission, including ones you start on the radio.
+  - **Band guard** (SETUP, default on): macros and ANSWER are refused when the signal would fall outside
+    the band plan of your region, counting its width (e.g. 3 kHz above the dial for FT8). It uses the same
+    simplified IARU plans as the band-plan strip; turn it off if your license allows more.
+- **Heard me map**: a world map of the stations that received you in the last 30 minutes, from
+  PSK Reporter (FT8, FT4, PSK and other digital modes), colored by signal report (green strong, amber,
+  red weak), with your station marked. Open it with **MAP** on the macro screen, or the **HEARD** tile
+  in digital modes. The footer names the farthest station; in portrait a list sorted by distance fills the
+  space below the map. With the spot cluster set to an RBN feed, CW skimmers that heard you are listed
+  with their dB. PSK Reporter asks clients to query no more than every 5 minutes, so **Update** respects
+  that, and the map refreshes itself every 5 minutes while open.
 - **RGB LED**: blue = no link, green = linked, red = the radio is transmitting.
 
 ### Operator controls
@@ -278,7 +295,7 @@ moved it to another network, find its new address on its SETUP screen.
 Set `WEB_PASSWORD` in `config.h` to require a login (user `admin`). `SCREEN_WEB 0` turns the page off.
 
 ## SETUP screen
-SETUP has three pages. **More** moves to the next page and **Back** returns to the first, and the title bar
+SETUP has four pages (three on the 7" CrowPanel, the Tab5 and the Freenove 3.5", which have no color options; their rows move up). **More** moves to the next page and **Back** returns to the first, and the title bar
 also shows the display's IP address once it's connected.
 
 | Page | Row | What it does |
@@ -294,13 +311,15 @@ also shows the display's IP address once it's connected.
 | 2 | Span | 48 / 24 / 12 / 6 kHz across the screen |
 | 2 | Flip IQ | Mirrors the spectrum, in case it comes out reversed |
 | 2 | Peak hold | Off / 1 / 2 / 3 / 5 seconds |
-| 3 | WF black level | -6 to +9 dB: higher makes the waterfall background darker |
+| 2 | WF black level | -6 to +9 dB: higher makes the waterfall background darker |
 | 3 | WF contrast | Low / Normal / High / Max: higher reaches full color with weaker signals |
 | 3 | Band plan | Off / Auto (region from your grid) / IARU Region 1, 2 or 3 |
 | 3 | Distance | Kilometers or miles in the FT8 decode list |
 | 3 | POTA spots | On / Off: POTA activators on the spectrum |
 | 3 | Spot cluster | Off / VE7CC / RBN CW / RBN digital / Custom (host on the web page) |
-| 3 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
+| 3 | SWR guard | Off / stop above 2.0, 2.5 or 3.0 |
+| 4 | Band guard | On / Off: refuse macros outside the band plan |
+| 4 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
 
 Settings and calibration are saved in flash and survive power cycles and firmware updates.
 

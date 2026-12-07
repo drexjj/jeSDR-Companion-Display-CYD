@@ -12,7 +12,7 @@ enum Target {
   T_P_DN, T_P_UP, T_P_TOGGLE, T_P_CLR, T_P_BAR, T_P_CLOSE, T_P_NONE
 };
 
-enum Screen    { SCR_MAIN, SCR_SETUP, SCR_WIFI, SCR_KEYS, SCR_BAND, SCR_MODE, SCR_FREQ, SCR_CAL, SCR_DECODES, SCR_MACROS };
+enum Screen    { SCR_MAIN, SCR_SETUP, SCR_WIFI, SCR_KEYS, SCR_BAND, SCR_MODE, SCR_FREQ, SCR_CAL, SCR_DECODES, SCR_MACROS, SCR_HEARD };
 enum KeyTarget { KT_PASS, KT_HOST, KT_SSID, KT_DXCALL, KT_RST, KT_MTEXT, KT_FTMACRO };
 
 // how an operator control talks to jeSDR
@@ -65,6 +65,15 @@ struct Spot {                    // a station spotted by POTA, a DX cluster or t
   uint8_t src;                   // SP_POTA, SP_CLUSTER, SP_RBN
   uint32_t ms;                   // millis() when last heard
   uint32_t life;                 // how long it stays, ms
+};
+
+struct HeardRx {                 // a station that received us (PSK Reporter) or a skimmer (RBN)
+  char call[12];
+  float lat, lon;                // NAN when unknown (RBN skimmers)
+  int16_t snr;
+  uint32_t hz;
+  uint32_t ms;                   // millis() when stored
+  char mode[6];
 };
 
 struct Layout {

@@ -67,6 +67,11 @@ input[type=checkbox]{width:auto;justify-self:start}
     <option value=4>Custom (below)</option></select></label>
   <label>Custom cluster<input id=chost placeholder="host:port"></label>
   <div class=hint id=spotst></div>
+  <label>SWR guard<select id=swrmax><option value=0>Off</option><option value=1>Stop above 2.0</option>
+    <option value=2>Stop above 2.5</option><option value=3>Stop above 3.0</option></select></label>
+  <label>Band guard<input id=bguard type=checkbox></label>
+  <div class=hint>SWR guard stops any transmission whose SWR stays above the limit. Band guard refuses macros
+  and ANSWER outside the band plan of your region.</div>
   <label>FT8 distances<select id=miles><option value=0>Kilometers</option><option value=1>Miles</option></select></label>
   <h2 style="margin-top:20px">FT8 / FT4 / FT2 macros</h2>
   <div class=hint>Written as <b>LABEL|text</b>, e.g. <b>TNX|TNX 73 GL</b>. {MYCALL} and {MYGRID} are filled in from jeSDR.
@@ -108,6 +113,7 @@ async function load(){
     document.querySelectorAll('.popt').forEach(e=>{e.style.display=s.panelopts===false?'none':'';});$('wf').checked=s.wf;$('span').value=s.span;$('iqinv').checked=s.iqinv;
     ['peak','wfblk','wfcon','bplan'].forEach(k=>{if(s[k]!==undefined)$(k).value=s[k];});$('miles').value=s.miles?'1':'0';
     $('pota').checked=!!s.pota;$('cluster').value=s.cluster||0;$('chost').value=s.chost||'';$('spotst').textContent=s.spotstatus||'';
+    $('swrmax').value=s.swrmax===undefined?3:s.swrmax;$('bguard').checked=s.bguard!==false;
     (s.ftm||[]).forEach((m,i)=>{$('ftm'+(i+1)).value=m;});
     $('open').checked=!s.pass_set;$('pass').placeholder=s.pass_set?'leave empty to keep the current one':'no password set';
     $('cal').textContent=s.cal?'custom calibration saved':'default (not calibrated)';
@@ -132,7 +138,7 @@ async function saveSettings(){
   f.set('rot',$('rot').value);f.set('invert',$('invert').checked?'1':'0');f.set('swaprb',$('swaprb').checked?'1':'0');f.set('wf',$('wf').checked?'1':'0');
   f.set('span',$('span').value);f.set('iqinv',$('iqinv').checked?'1':'0');
   ['peak','wfblk','wfcon','bplan','miles','cluster','chost'].forEach(k=>f.set(k,$(k).value.trim()));
-  f.set('pota',$('pota').checked?'1':'0');
+  f.set('pota',$('pota').checked?'1':'0');f.set('swrmax',$('swrmax').value);f.set('bguard',$('bguard').checked?'1':'0');
   for(let i=1;i<=4;i++)f.set('ftm'+i,$('ftm'+i).value.trim());
   try{const j=await (await fetch('/api/settings',{method:'POST',body:f})).json();
     $('pass').value='';
