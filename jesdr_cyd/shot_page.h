@@ -45,7 +45,8 @@ input[type=checkbox]{width:auto;justify-self:start}
   <label>Rotation<select id=rot>
     <option value=1>Landscape</option><option value=3>Landscape flip</option>
     <option value=0>Portrait</option><option value=2>Portrait flip</option></select></label>
-  <label>Invert colors<input id=invert type=checkbox></label>
+  <label class=popt>Invert colors<input id=invert type=checkbox></label>
+  <label class=popt>Swap red/blue<input id=swaprb type=checkbox></label>
   <label>Waterfall<input id=wf type=checkbox></label>
   <label>Span<select id=span>
     <option value=48000>48 kHz</option><option value=24000>24 kHz</option>
@@ -87,7 +88,8 @@ function savePng(){const c=document.createElement('canvas');c.width=img.naturalW
 async function load(){
   try{const s=await (await fetch('/api/settings')).json();
     $('ssid').value=s.ssid;$('host').value=s.host;$('rot').value=s.rot;
-    $('invert').checked=s.invert;$('wf').checked=s.wf;$('span').value=s.span;$('iqinv').checked=s.iqinv;
+    $('invert').checked=s.invert;$('swaprb').checked=!!s.swaprb;
+    document.querySelectorAll('.popt').forEach(e=>{e.style.display=s.panelopts===false?'none':'';});$('wf').checked=s.wf;$('span').value=s.span;$('iqinv').checked=s.iqinv;
     (s.ftm||[]).forEach((m,i)=>{$('ftm'+(i+1)).value=m;});
     $('open').checked=!s.pass_set;$('pass').placeholder=s.pass_set?'leave empty to keep the current one':'no password set';
     $('cal').textContent=s.cal?'custom calibration saved':'default (not calibrated)';
@@ -109,7 +111,7 @@ async function saveSettings(){
   const f=new URLSearchParams();
   f.set('ssid',$('ssid').value.trim());f.set('host',$('host').value.trim());
   if($('open').checked)f.set('open','1');else if($('pass').value)f.set('pass',$('pass').value);
-  f.set('rot',$('rot').value);f.set('invert',$('invert').checked?'1':'0');f.set('wf',$('wf').checked?'1':'0');
+  f.set('rot',$('rot').value);f.set('invert',$('invert').checked?'1':'0');f.set('swaprb',$('swaprb').checked?'1':'0');f.set('wf',$('wf').checked?'1':'0');
   f.set('span',$('span').value);f.set('iqinv',$('iqinv').checked?'1':'0');
   for(let i=1;i<=4;i++)f.set('ftm'+i,$('ftm'+i).value.trim());
   try{const j=await (await fetch('/api/settings',{method:'POST',body:f})).json();

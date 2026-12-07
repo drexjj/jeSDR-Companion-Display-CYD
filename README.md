@@ -9,18 +9,50 @@ A touchscreen version of jeSDR's main screen for the sBitx. It connects to the r
 and you don't install anything on the radio.
 
 ## Supported boards
-| Board | How to tell | PlatformIO env | Arduino IDE |
-|---|---|---|---|
-| 2.8" ESP32-32E module (E32R28T) | "ESP32-32E" printed on the module | `esp32-32e` (default) | `BOARD_ESP32_32E` + `User_Setup.h` |
-| same, newer E32R28T-1 with ST7789 | garbled or blank picture with the build above | `esp32-32e-st7789` | `BOARD_ESP32_32E` + `User_Setup_ST7789.h` |
-| ESP32-2432S028R "Cheap Yellow Display" | one micro-USB port | `cyd` | `BOARD_CYD` + `User_Setup.h` |
-| ESP32-2432S028R, two-port version | micro-USB **and** USB-C | `cyd2usb` | `BOARD_CYD2USB` + `User_Setup.h` |
-| same, if the picture is garbled or blank | (some two-port boards use an ST7789 panel) | `cyd2usb-st7789` | `BOARD_CYD2USB` + `User_Setup_ST7789.h` |
+Choose the matching board in the web flasher, or build its PlatformIO environment. In the Arduino IDE,
+uncomment the board's line in `jesdr_cyd/config.h`. Pins and drivers for each board are in
+`jesdr_cyd/boards.h`.
 
-All of these boards use the same display and touch pins. The differences are the display controller,
-whether the colors need inverting (two-port boards ship with inversion on), and the red LED pin
-(GPIO 4 on the CYD boards, GPIO 22 on the ESP32-32E). If colors look wrong, change
-**SETUP > Invert colors**. That works on any board, with no rebuild.
+**The original 2.8" boards** (tested):
+
+| Board | How to tell | PlatformIO env | Arduino IDE (`config.h`) |
+|---|---|---|---|
+| 2.8" ESP32-32E module (E32R28T) | "ESP32-32E" printed on the module | `esp32-32e` (default) | `BOARD_ESP32_32E` |
+| same, newer E32R28T-1 with ST7789 | garbled or blank picture with the build above | `esp32-32e-st7789` | `BOARD_ESP32_32E` + `PANEL_ST7789` |
+| ESP32-2432S028R "Cheap Yellow Display" | one micro-USB port | `cyd` | `BOARD_CYD` |
+| ESP32-2432S028R, two-port version | micro-USB **and** USB-C | `cyd2usb` | `BOARD_CYD2USB` |
+| same, if the picture is garbled or blank | (some two-port boards use an ST7789 panel) | `cyd2usb-st7789` | `BOARD_CYD2USB` + `PANEL_ST7789` |
+
+**More boards** (new: built from the makers' pin maps, not yet tested on hardware by this project; please
+report how yours does):
+
+| Board | Screen | Touch | PlatformIO env | Arduino IDE (`config.h`) |
+|---|---|---|---|---|
+| DIYmalls / Guition JC2432W328C | 2.8" 320x240 ST7789 | capacitive (CST820) | `jc2432w328c` | `BOARD_JC2432W328C` |
+| Sunton ESP32-2432S032C | 3.2" 320x240 ST7789 | capacitive (GT911) | `cyd32c` | `BOARD_CYD32C` |
+| Freenove FNK0103 | 3.2" 320x240 ST7789 | resistive | `fnk0103` | `BOARD_FNK0103` |
+| Sunton ESP32-3248S035R | 3.5" 480x320 ST7796 | resistive | `cyd35r` | `BOARD_CYD35R` |
+| Sunton ESP32-3248S035C | 3.5" 480x320 ST7796 | capacitive (GT911) | `cyd35c` | `BOARD_CYD35C` |
+| AWOK 2.4" (ESP32 Marauder v6.1 layout) | 2.4" 320x240 ILI9341 | resistive | `awok` | `BOARD_AWOK` |
+| RL Phantom 2.4" (Sunton ESP32-2432S024R) | 2.4" 320x240 ILI9341 | resistive | `rlphantom` | `BOARD_RLPHANTOM` |
+| Freenove ESP32-S3 Display 2.8" (FNK0104B) | 2.8" 320x240 ILI9341 | capacitive (FT6336) | `fnk0104b` | `BOARD_FNK0104B` |
+| Freenove ESP32-S3 Display 3.5" (FNK0104N) | 3.5" 480x320 ST77922 (QSPI) | capacitive (built in) | `fnk0104n` | `BOARD_FNK0104N` |
+| Elecrow CrowPanel **Advance** 7.0" (ESP32-S3) | 7" 800x480 RGB | capacitive (GT911) | `crowpanel7` | `BOARD_CROWPANEL7` |
+| M5Stack Tab5 (ESP32-P4) | 5" 1280x720 MIPI-DSI | capacitive | `tab5` | `BOARD_TAB5` |
+
+How the bigger screens are used: the 3.5" boards lay the interface out at their full 480x320 (a taller
+waterfall), the CrowPanel shows a 400x240 layout at twice the size, and the Tab5 a 640x360 layout at
+twice the size. Every board supports all four rotations.
+
+Notes on the new boards:
+- **First start:** they ask for the four-tap touch calibration once, because each controller's axes
+  differ from batch to batch. A finger is fine on the capacitive ones.
+- **Colors:** if the picture looks inverted or red and blue are swapped, change **SETUP > Invert colors**
+  or **SETUP > Swap red/blue** (SPI panels). No rebuild needed.
+- **CrowPanel:** it must be the *Advance* 7.0" with the ESP32-S3 (800x480). The plain HMI 7.0" and the
+  ESP32-P4 CrowPanels are different boards.
+- **Tab5:** Wi-Fi goes through its ESP32-C6. If the C6's radio firmware is older than this build needs,
+  the display downloads Espressif's matching version once after connecting, then restarts.
 
 | jeSDR interface | Port | Used for |
 |---|---|---|
@@ -234,7 +266,8 @@ also shows the display's IP address once it's connected.
 | 1 | Radio IP | The sBitx's IP address, typed on the keyboard |
 | 1 | Rotation | Landscape → Landscape flip → Portrait → Portrait flip. Takes effect immediately |
 | 1 | Calibrate touch | Four-point touch calibration, followed by a draw test |
-| 1 | Invert colors | For panels that show inverted colors |
+| 1 | Invert colors | For panels that show inverted colors (SPI panels only) |
+| 2 | Swap red/blue | For panels whose red and blue come out swapped (SPI panels only) |
 | 2 | Waterfall | Turns the TCI IQ stream on or off. TCI stays connected for RIT, XIT and notch |
 | 2 | Span | 48 / 24 / 12 / 6 kHz across the screen |
 | 2 | Flip IQ | Mirrors the spectrum, in case it comes out reversed |
@@ -268,45 +301,38 @@ where you set Wi-Fi and the radio's IP address.
 Every release on the [Releases page](https://github.com/drexjj/jeSDR-Companion-Display-CYD/releases)
 has one merged image per board, `jesdr-cyd-<board>.bin`. Each one flashes at address `0x0`:
 ```
-esptool.py --chip esp32 write_flash 0x0 jesdr-cyd-esp32-32e.bin
+esptool --chip esp32 write-flash 0x0 jesdr-cyd-esp32-32e.bin
 ```
-or with Espressif's browser tool at https://espressif.github.io/esptool-js/ (address `0x0`).
+(use `--chip esp32s3` or `--chip esp32p4` for those boards), or with Espressif's browser tool at
+https://espressif.github.io/esptool-js/ (address `0x0`).
 
 ## Build from source
 
 ### PlatformIO (recommended)
 1. Open this folder in VS Code with the PlatformIO extension.
-2. Pick your board's environment in the status bar, then **Upload**:
+2. Pick your board's environment in the status bar (the names are in the tables under
+   [Supported boards](#supported-boards)), then **Upload**.
 
-   | Environment | Board |
-   |---|---|
-   | `esp32-32e` | 2.8" ESP32-32E module (default) |
-   | `esp32-32e-st7789` | 2.8" ESP32-32E module, newer ST7789 version (E32R28T-1) |
-   | `cyd` | ESP32-2432S028R, single micro-USB |
-   | `cyd2usb` | ESP32-2432S028R, micro-USB + USB-C (ILI9341) |
-   | `cyd2usb-st7789` | ESP32-2432S028R, micro-USB + USB-C (ST7789) |
-
+   The first build downloads the pioarduino platform (Arduino core for ESP32 3.3) and LovyanGFX.
    You can also run `pio run -e cyd -t upload`, using your board's environment. Every build also writes
    `.pio/build/<env>/merged.bin`, a single image for address 0x0.
 
 ### Arduino IDE
-1. Install the ESP32 boards package **2.0.x**, plus the libraries **TFT_eSPI** (Bodmer) and
-   **XPT2046_Touchscreen** (Paul Stoffregen).
+1. Install the **esp32** boards package by Espressif, version **3.x** (3.3 or newer), plus the libraries
+   **LovyanGFX** (lovyan03) and **XPT2046_Touchscreen** (Paul Stoffregen).
 2. Uncomment your board in `jesdr_cyd/config.h`.
-3. Copy the matching file from `arduino-ide/` over `libraries/TFT_eSPI/User_Setup.h`.
-4. Choose "ESP32 Dev Module" and upload.
-
-`config.h` holds first-boot defaults and advanced options. You don't need to edit it, because Wi-Fi,
-the radio's IP address and every other setting can be changed on the display or its web page.
+3. Choose the board type: "ESP32 Dev Module" (ESP32 boards; Partition Scheme "Huge APP"),
+   "ESP32S3 Dev Module" with OPI PSRAM and 16 MB flash (Freenove S3, CrowPanel), or "M5Stack Tab5".
+   On the Freenove S3 boards also set "USB CDC On Boot: Enabled". Then upload.
 
 ### Automatic builds and the web flasher (GitHub Actions)
-`.github/workflows/build.yml` builds all four boards on every push, and updates the web flasher on
+`.github/workflows/build.yml` builds every board on every push, and updates the web flasher on
 GitHub Pages.
 
 | What you push | What happens |
 |---|---|
 | Push to `main` | The flasher is updated with version `dev-<commit>` |
-| A tag like `v1.0.0` | The flasher shows version `1.0.0`, and a GitHub release is created with the four `.bin` files |
+| A tag like `v1.0.0` | The flasher shows version `1.0.0`, and a GitHub release is created with one `.bin` file per board |
 | A pull request | Built only, to check it compiles |
 
 One-time setup: in the repository on GitHub, open **Settings → Pages → Build and deployment** and set
@@ -322,15 +348,16 @@ git push origin v1.0.0
 | Symptom | Fix |
 |---|---|
 | Colors inverted | SETUP > Invert colors |
-| Red and blue swapped | Enable `TFT_RGB_ORDER TFT_BGR` |
+| Red and blue swapped | SETUP > Swap red/blue |
 | Taps land in the wrong place | SETUP > Calibrate touch, or hold the screen for 3 s at power-up |
-| Garbled or blank picture on a two-port board | Use the `cyd2usb-st7789` environment, or `User_Setup_ST7789.h` in the Arduino IDE |
+| Garbled or blank picture on a two-port board | Use the `cyd2usb-st7789` environment, or add `#define PANEL_ST7789` in the Arduino IDE |
+| Picture upside down | SETUP > Rotation (Landscape flip) |
 | "Waiting for jeSDR" | Check Radio IP in SETUP. Test from a PC with `telnet <radio> 4532` and type `f` |
 | FT8/FT4 grayed out in the MODE sheet | The display can't reach jeSDR's console on port 8081. Check that the console is on, and that nobody else is holding a telnet session open |
 | No FT8 decodes | Make sure the radio is in FT8 (decode list buttons), check the radio's clock, and see the feed line in the empty list |
 | "waterfall: waiting for TCI IQ" | TCI is off in jeSDR, or another TCI client is using it. Restart jeSDR after changing its settings |
 | Signals appear on the wrong side of the dial | Turn on **Flip IQ** in SETUP. jeSDR's `TCI_IQINV` setting does the same thing on the radio's side |
-| Serial monitor shows gibberish | Set it to 921600 baud |
+| Serial monitor shows gibberish | Set it to 921600 baud (115200 on the AWOK, ESP32-S3 and Tab5 boards) |
 | Waterfall stutters | Weak Wi-Fi. A 48 kHz IQ stream is about 3 Mbit/s. Move the display closer to the access point |
 
 ## Notes

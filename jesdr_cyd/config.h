@@ -32,7 +32,9 @@
 #define AUTO_WSJTX_FEED   1        // 1 = add this display to jeSDR's WSJTX_UDP list automatically (append only)
 
 // ---- Screenshots -------------------------------------------------------------------
+#ifndef SERIAL_BAUD
 #define SERIAL_BAUD       921600   // USB serial speed; tools/jesdr_screen.py uses the same
+#endif
 #define SCREEN_WEB        1        // 1 = web page at http://<display-ip>/ (screenshots + settings)
 #define WEB_PASSWORD      ""       // set e.g. "secret" to require user admin / this password
 
@@ -48,6 +50,8 @@
 // ---- Touch defaults (raw XPT2046 values, landscape) ---------------------------------
 // Only used until you run SETUP > Calibrate touch (or hold the screen for 3 s at
 // power-up). The on-screen calibration is saved and replaces these values.
+// Boards that have no tested default (the newer ones) ask for the four-tap
+// calibration on their first start instead.
 #define TOUCH_DEBUG       0
 #define TS_MINX           200
 #define TS_MAXX           3700
@@ -59,33 +63,19 @@
 
 // ---- Board ----------------------------------------------------------------------------
 // PlatformIO sets the board per environment (platformio.ini), nothing to do here.
-// Arduino IDE: uncomment your board and use the matching file from arduino-ide/.
-// #define BOARD_ESP32_32E      // 2.8" ESP32-32E module (E32R28T), ILI9341
+// Arduino IDE: uncomment ONE board below (pins and drivers for each are in boards.h).
+// #define BOARD_ESP32_32E      // 2.8" ESP32-32E module (E32R28T), ILI9341 (add PANEL_ST7789 for E32R28T-1)
 // #define BOARD_CYD            // ESP32-2432S028R, single micro-USB, ILI9341
-// #define BOARD_CYD2USB        // ESP32-2432S028R, micro-USB + USB-C (ILI9341 or ST7789)
-#if !defined(BOARD_ESP32_32E) && !defined(BOARD_CYD) && !defined(BOARD_CYD2USB)
-#define BOARD_ESP32_32E
-#endif
-
-#if defined(BOARD_CYD2USB)
-  #define BOARD_NAME      "ESP32-2432S028R (2 USB)"
-  #ifndef DEFAULT_INVERT
-  #define DEFAULT_INVERT  1     // these panels need color inversion; toggle in SETUP if wrong
-  #endif
-#elif defined(BOARD_CYD)
-  #define BOARD_NAME      "ESP32-2432S028R"
-#else
-  #define BOARD_NAME      "ESP32-32E 2.8in"
-#endif
-#ifndef DEFAULT_INVERT
-#define DEFAULT_INVERT    0     // a build can set this (the ST7789 ESP32-32E build does)
-#endif
-
-// ---- On-board RGB LED (common anode, LOW = on) ---------------------------------------
-#if defined(BOARD_CYD) || defined(BOARD_CYD2USB)
-  #define LED_R           4
-#else
-  #define LED_R           22    // ESP32-32E: GPIO 4 drives the audio amplifier instead
-#endif
-#define LED_G             16
-#define LED_B             17
+// #define BOARD_CYD2USB        // ESP32-2432S028R, micro-USB + USB-C (ILI9341, or add PANEL_ST7789)
+// #define BOARD_JC2432W328C    // DIYmalls / Guition 2.8" capacitive CYD (ST7789, CST820 touch)
+// #define BOARD_CYD32C         // Sunton ESP32-2432S032C 3.2" capacitive (ST7789, GT911 touch)
+// #define BOARD_FNK0103        // Freenove 3.2" ESP32 display FNK0103 (ST7789, resistive)
+// #define BOARD_CYD35R         // Sunton ESP32-3248S035R 3.5" resistive (ST7796, 480x320)
+// #define BOARD_CYD35C         // Sunton ESP32-3248S035C 3.5" capacitive (ST7796, GT911 touch)
+// #define BOARD_AWOK           // AWOK 2.4" (ESP32 Marauder v6.1 style, ILI9341)
+// #define BOARD_RLPHANTOM      // RL Phantom 2.4" (Sunton ESP32-2432S024R, ILI9341, resistive)
+// #define BOARD_FNK0104B       // Freenove ESP32-S3 Display 2.8" FNK0104B (ILI9341, FT6336 touch)
+// #define BOARD_FNK0104N       // Freenove ESP32-S3 Display 3.5" FNK0104N (ST77922 QSPI)
+// #define BOARD_CROWPANEL7     // Elecrow CrowPanel Advance 7.0" (ESP32-S3, 800x480 RGB, GT911)
+// #define BOARD_TAB5           // M5Stack Tab5 (ESP32-P4, 1280x720 MIPI-DSI)
+#include "boards.h"

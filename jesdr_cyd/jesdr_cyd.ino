@@ -1,8 +1,8 @@
 /*
   jeSDR companion dashboard
-  for 2.8" 240x320 ESP32 touch boards (XPT2046 resistive touch):
-    ESP32-32E module (E32R28T), ESP32-2432S028R "CYD" (micro-USB) and the
-    two-port ESP32-2432S028R (micro-USB + USB-C). Board is chosen in config.h / platformio.ini.
+  for ESP32 touch display boards, from 2.4" "Cheap Yellow Displays" to the 7" CrowPanel and
+  the M5Stack Tab5. The board is chosen in config.h / platformio.ini; pins and drivers for
+  each one are in boards.h, the display and touch layer in display_hal.h.
 
   Main screen, after jeSDR's own:
     header ........ BAND, MODE, frequency (tap a digit = tuning step)
@@ -24,7 +24,8 @@
     BAND / MODE ... open picker sheets
 
   SETUP screen: Wi-Fi network (scan + on-screen keyboard), radio IP, screen rotation,
-  waterfall on/off, span, IQ flip, reset. Settings are kept in flash (NVS).
+  touch calibration, colors, waterfall on/off, span, IQ flip, reset. Settings are kept
+  in flash (NVS).
 
   Links to the radio:
     Hamlib rigctld (TCP 4532)  frequency, S-meter, power, SWR, TX state, control
@@ -32,7 +33,8 @@
                                registering this display for the FT8 decode feed
     TCI (WebSocket, TCP 50001) IQ samples for the waterfall, handled on CPU core 0
 
-  Libraries: TFT_eSPI (Bodmer), XPT2046_Touchscreen (Paul Stoffregen). Nothing else.
+  Libraries: LovyanGFX (lovyan03), XPT2046_Touchscreen (Paul Stoffregen). Nothing else.
+  Arduino core for ESP32 3.x (the M5Stack Tab5 needs it).
   At power-up, while the splash shows: tap = reset rotation and open SETUP,
   hold 3 s = touch calibration.
 */
@@ -42,29 +44,23 @@
 #include <WebServer.h>
 #include <SPI.h>
 #include <Preferences.h>
-#include <TFT_eSPI.h>
-#include <XPT2046_Touchscreen.h>
 #include <math.h>
 #include <time.h>
 #include "config.h"
+#include "display_hal.h"
 #include "dash_types.h"
 #include "shot_page.h"
+#if HAL_KIND == HAL_TAB5
+#include <ESP_HostedOTA.h>
+#endif
 
 // ============================================================================
 // Hardware
 // ============================================================================
-#define XPT2046_IRQ  36
-#define XPT2046_MOSI 32
-#define XPT2046_MISO 39
-#define XPT2046_CLK  25
-#define XPT2046_CS   33
-
-SPIClass touchSPI(VSPI);                 // display is on HSPI (USE_HSPI_PORT)
-XPT2046_Touchscreen ts(XPT2046_CS, XPT2046_IRQ);
-TFT_eSPI tft;
-TFT_eSprite sprFreq(&tft);
-TFT_eSprite sprMeter(&tft);
-TFT_eSprite sprScope(&tft);
+// display, touch and LED drivers for each board: display_hal.h / boards.h
+lgfx::LGFX_Sprite sprFreq(&tft);
+lgfx::LGFX_Sprite sprMeter(&tft);
+lgfx::LGFX_Sprite sprScope(&tft);
 Preferences prefs;
 
 // ============================================================================
@@ -107,6 +103,7 @@ struct Settings {
   uint8_t spanIdx = 1;
   bool inv = false;
   bool invert = false;      // display color inversion
+  bool swapRB = false;      // swap red and blue (panels shipped with either color order)
   bool calValid = false;    // touch calibration present
   String ftm[4];            // FT8/FT4/FT2 macros, "LABEL|text"
   float cal[6];             // raw -> landscape: lx = c0*rx + c1*ry + c2, ly = c3*rx + c4*ry + c5
@@ -122,6 +119,7 @@ void loadSettings() {
   S.spanIdx = prefs.getUChar("span", 1);
   S.inv     = prefs.getBool("inv", false);
   S.invert  = prefs.getBool("invert", DEFAULT_INVERT);
+  S.swapRB  = prefs.getBool("swaprb", false);
   S.calValid = prefs.getBytes("cal", S.cal, sizeof(S.cal)) == sizeof(S.cal);
   for (int i = 0; i < 4; i++) {
     char k[6];
@@ -143,6 +141,7 @@ void saveSettings() {
   prefs.putUChar("span", S.spanIdx);
   prefs.putBool("inv", S.inv);
   prefs.putBool("invert", S.invert);
+  prefs.putBool("swaprb", S.swapRB);
   for (int i = 0; i < 4; i++) {
     char k[6];
     snprintf(k, sizeof k, "ftm%d", i + 1);
@@ -165,30 +164,38 @@ bool wifiConfigured() { return S.ssid.length() > 0 && S.ssid != "your-wifi-ssid"
 // ============================================================================
 Layout L;
 
+// The fixed-height rows (header, status line, meter, control and navigation tiles) keep
+// their size on every screen; extra width widens them and extra height goes to the
+// spectrum and waterfall. 320x240 / 240x320 give exactly the original layout.
 void computeLayout(uint8_t rot) {
-  if (rot == 1 || rot == 3) {
-    L.W = 320; L.H = 240; L.portrait = false;
+  int16_t W = tft.width(), H = tft.height();
+  L.W = W; L.H = H;
+  L.portrait = H > W;
+  L.tileW = (W - 10) / 5;
+  if (!L.portrait) {
     L.band  = {2, 2, 50, 34};
     L.mode  = {56, 2, 54, 34};
-    L.freq  = {112, 0, 208, 38};
+    L.freq  = {112, 0, (int16_t)(W - 112), 38};
     L.clock = {0, 0, 0, 0};
     L.subY = 38;  L.subH = 16;
-    L.mtrY = 55;  L.mtrH = 26; L.barW = 226; L.readX = 238;
-    L.scoY = 83;  L.scoH = 82; L.specH = 26;
-    L.ctlY = 167; L.ctlH = 34;
-    L.tileY = 204; L.tileH = 34; L.tileW = 62;
+    L.mtrY = 55;  L.mtrH = 26; L.barW = W - 94; L.readX = W - 82;
+    L.tileH = 34; L.tileY = H - 36;
+    L.ctlH = 34;  L.ctlY = L.tileY - 37;
+    L.scoY = 83;  L.scoH = L.ctlY - 2 - L.scoY;
+    L.specH = max(26, L.scoH * 32 / 100);
   } else {
-    L.W = 240; L.H = 320; L.portrait = true;
     L.band  = {2, 2, 56, 34};
     L.mode  = {62, 2, 58, 34};
-    L.clock = {124, 2, 114, 34};
-    L.freq  = {2, 38, 236, 38};
+    L.clock = {124, 2, (int16_t)(W - 126), 34};
+    L.freq  = {2, 38, (int16_t)(W - 4), 38};
     L.subY = 77;  L.subH = 16;
-    L.mtrY = 95;  L.mtrH = 26; L.barW = 146; L.readX = 156;
-    L.scoY = 123; L.scoH = 120; L.specH = 34;
-    L.ctlY = 245; L.ctlH = 35;
-    L.tileY = 283; L.tileH = 35; L.tileW = 46;
+    L.mtrY = 95;  L.mtrH = 26; L.barW = W - 94; L.readX = W - 84;
+    L.tileH = 35; L.tileY = H - 37;
+    L.ctlH = 35;  L.ctlY = L.tileY - 38;
+    L.scoY = 123; L.scoH = L.ctlY - 2 - L.scoY;
+    L.specH = max(34, L.scoH * 28 / 100);
   }
+  (void)rot;
 }
 
 void allocSprites() {
@@ -198,6 +205,9 @@ void allocSprites() {
   sprFreq.setColorDepth(16);
   sprMeter.setColorDepth(16);
   sprScope.setColorDepth(16);
+  sprFreq.setPsram(halSpritePsram());
+  sprMeter.setPsram(halSpritePsram());
+  sprScope.setPsram(halSpritePsram());
   if (!sprFreq.createSprite(L.freq.w, L.freq.h)) Serial.println("freq sprite alloc failed");
   if (!sprMeter.createSprite(L.W, L.mtrH))       Serial.println("meter sprite alloc failed");
   if (!sprScope.createSprite(L.W, L.scoH))       Serial.println("scope sprite alloc failed");
@@ -262,7 +272,7 @@ volatile bool feedRegistered = false;  // this display is in jeSDR's WSJTX_UDP l
 volatile bool feedTried = false;
 
 // signal history (fallback scope view)
-const int HIST = 320;
+const int HIST = HAL_MAXW;          // one column per pixel of the widest layout
 int8_t hist[HIST];
 bool histTx[HIST];
 int histHead = 0;
@@ -413,18 +423,19 @@ uint16_t heat(float t) {
   return lerp565(c3, c4, (t - 0.80f) / 0.20f);
 }
 
+// width of a string in one of the numbered fonts (1 = 8 px, 2 = 16 px, 4 = 26 px)
+int textW(lgfx::LovyanGFX& g, const String& s, int font) {
+  return g.textWidth(s.c_str(), lgfx::fontdata[font]);
+}
+
 String fitText(const String& s, int maxW, int font) {
-  if (tft.textWidth(s, font) <= maxW) return s;
+  if (textW(tft, s, font) <= maxW) return s;
   String t = s;
-  while (t.length() > 1 && tft.textWidth(t + "..", font) > maxW) t.remove(t.length() - 1);
+  while (t.length() > 1 && textW(tft, t + "..", font) > maxW) t.remove(t.length() - 1);
   return t + "..";
 }
 
-void setLed(bool r, bool g, bool b) {
-  digitalWrite(LED_R, r ? LOW : HIGH);
-  digitalWrite(LED_G, g ? LOW : HIGH);
-  digitalWrite(LED_B, b ? LOW : HIGH);
-}
+void setLed(bool r, bool g, bool b) { halLed(r, g, b); }
 
 void updateLed() {
   if (rig.ptt)         setLed(true, false, false);
@@ -1668,8 +1679,8 @@ void consoleTask(void*) {
 // ============================================================================
 // Waterfall rendering (UI side, core 1)
 // ============================================================================
-float rowDb[320];
-float spec[320];
+float rowDb[HAL_MAXW];
+float spec[HAL_MAXW];
 float noiseFloor = -100;
 bool wfStatsInit = false;
 bool lastWfMode = false;
@@ -1968,7 +1979,7 @@ void drawClock() {
 }
 
 int drawBadge(int x, int y, const char* txt, uint16_t col, int limit) {
-  int w = tft.textWidth(txt, 1) + 8;
+  int w = textW(tft, txt, 1) + 8;
   if (x + w > limit) return x;
   tft.drawRoundRect(x, y - 6, w, 13, 3, col);
   tft.setTextColor(col, C_BG);
@@ -2360,11 +2371,11 @@ void startNetwork() {
 }
 
 void applyRotation() {
-  tft.setRotation(S.rot);
+  halSetRotation(S.rot);
   computeLayout(S.rot);
   allocSprites();
   wfStatsInit = false;
-  for (int i = 0; i < 320; i++) spec[i] = NAN;
+  for (int i = 0; i < HAL_MAXW; i++) spec[i] = NAN;
 }
 
 // ============================================================================
@@ -2393,7 +2404,14 @@ void drawTitleBar(const char* title, const char* left, const char* right) {
 }
 
 // ----- settings list (two pages) -----
-enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_WF, R_SPAN, R_IQINV, R_RESET, R_COUNT };
+enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV, R_RESET, R_COUNT };
+// rows shown, in order (color inversion and red/blue swap only exist on SPI panels)
+#if HAL_PANEL_OPTS
+const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV, R_RESET};
+#else
+const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV, R_RESET};
+#endif
+const int SETUP_N = sizeof(SETUP_ORDER);
 const int SETUP_PER_PAGE = 6;
 int setupPage = 0;
 bool netDirty = false;
@@ -2401,11 +2419,15 @@ uint32_t resetArmedAt = 0;
 
 int setupRowH()  { return (L.H - TITLE_H) / SETUP_PER_PAGE; }
 int setupFirst() { return setupPage * SETUP_PER_PAGE; }
-int setupLast()  { return min((int)R_COUNT, setupFirst() + SETUP_PER_PAGE); }
+int setupLast()  { return min(SETUP_N, setupFirst() + SETUP_PER_PAGE); }
+int setupPos(int r) {
+  for (int i = 0; i < SETUP_N; i++) if (SETUP_ORDER[i] == r) return i;
+  return -1;
+}
 
 const char* setupLabel(int r) {
   static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "Rotation", "Calibrate touch",
-                                        "Invert colors", "Waterfall", "Span", "Flip IQ", "Reset settings"};
+                                        "Invert colors", "Swap red/blue", "Waterfall", "Span", "Flip IQ", "Reset settings"};
   return LABELS[r];
 }
 
@@ -2417,6 +2439,7 @@ String setupValue(int r) {
     case R_ROT:   return rotName(S.rot);
     case R_CAL:   return S.calValid ? "custom" : "default";
     case R_INV:   return S.invert ? "On" : "Off";
+    case R_SWAP:  return S.swapRB ? "On" : "Off";
     case R_WF:    return S.wf ? "On" : "Off";
     case R_SPAN:  return String(SPANS[S.spanIdx] / 1000) + " kHz";
     case R_IQINV: return S.inv ? "On" : "Off";
@@ -2443,9 +2466,10 @@ void drawSetupStatus() {
 }
 
 void drawSetupRow(int r) {
-  if (r < setupFirst() || r >= setupLast()) return;
+  int pos = setupPos(r);
+  if (pos < setupFirst() || pos >= setupLast()) return;
   int rh = setupRowH();
-  int y = TITLE_H + (r - setupFirst()) * rh;
+  int y = TITLE_H + (pos - setupFirst()) * rh;
   tft.fillRect(0, y, L.W, rh, C_BG);
   tft.drawFastHLine(0, y + rh - 1, L.W, C_GRID);
   tft.setTextDatum(ML_DATUM);
@@ -2463,7 +2487,7 @@ void showSetup() {
   tft.fillScreen(C_BG);
   drawTitleBar("", "Done", setupPage ? "Back" : "More");
   drawSetupStatus();
-  for (int r = setupFirst(); r < setupLast(); r++) drawSetupRow(r);
+  for (int p = setupFirst(); p < setupLast(); p++) drawSetupRow(SETUP_ORDER[p]);
   if (L.H - TITLE_H > SETUP_PER_PAGE * setupRowH()) {}   // leftover pixels stay background
 }
 
@@ -2576,7 +2600,7 @@ void drawKbField() {
   tft.fillRoundRect(2, 15, L.W - 4, 25, 4, C_PANEL);
   tft.drawRoundRect(2, 15, L.W - 4, 25, 4, C_ACCENT);
   String shown = kbText;
-  while (shown.length() && tft.textWidth(shown, 2) > L.W - 20) shown.remove(0, 1);
+  while (shown.length() && textW(tft, shown, 2) > L.W - 20) shown.remove(0, 1);
   tft.setTextDatum(ML_DATUM);
   tft.setTextColor(C_TEXT, C_PANEL);
   int w = tft.drawString(shown, 8, 28, 2);
@@ -2686,7 +2710,7 @@ void drawGridCell(const Rect& r, const char* big, const char* small, bool active
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(!enabled ? C_EDGE : (active ? C_ACCENT : C_TEXT), fill);
   bool sub2 = small && *small;
-  int font = tft.textWidth(big, 4) <= r.w - 8 ? 4 : 2;
+  int font = textW(tft, big, 4) <= r.w - 8 ? 4 : 2;
   tft.drawString(big, r.x + r.w / 2, r.y + r.h / 2 - (sub2 ? 6 : 0), font);
   if (sub2) {
     tft.setTextColor(C_DIM, fill);
@@ -2819,9 +2843,9 @@ void calTarget(int i, int& x, int& y) {
 
 void screenToLandscape(int x, int y, float& lx, float& ly) {
   switch (S.rot) {
-    case 0:  lx = y;       ly = 239 - x; break;
-    case 2:  lx = 319 - y; ly = x;       break;
-    case 3:  lx = 319 - x; ly = 239 - y; break;
+    case 0:  lx = y;                ly = HAL_LH - 1 - x; break;
+    case 2:  lx = HAL_LW - 1 - y;   ly = x;              break;
+    case 3:  lx = HAL_LW - 1 - x;   ly = HAL_LH - 1 - y; break;
     default: lx = x;       ly = y;       break;
   }
 }
@@ -2924,10 +2948,8 @@ void onCalPress(int x, int y) {
   int n = 0;
   uint32_t t0 = millis();
   while (millis() - t0 < 350) {
-    if (ts.touched()) {
-      TS_Point p = ts.getPoint();
-      if (p.z >= TS_MIN_Z) { sx += p.x; sy += p.y; n++; }
-    }
+    int rx, ry;
+    if (halTouchRaw(rx, ry)) { sx += rx; sy += ry; n++; }
     delay(8);
   }
   if (n < 8) return;
@@ -3589,7 +3611,7 @@ void drawMacros() {
       tft.drawRoundRect(r.x, r.y, r.w, r.h, 6, edge);
       tft.setTextDatum(MC_DATUM);
       tft.setTextColor(stop ? C_RED : C_TEXT, fill);
-      int font = tft.textWidth(label, 4) <= r.w - 8 ? 4 : 2;
+      int font = textW(tft, label, 4) <= r.w - 8 ? 4 : 2;
       tft.drawString(label, r.x + r.w / 2, r.y + r.h / 2 - 7, font);
       tft.setTextColor(C_DIM, fill);
       tft.drawString(fitText(preview, r.w - 6, 1), r.x + r.w / 2, r.y + r.h / 2 + 14, 1);
@@ -3695,31 +3717,27 @@ void onMacrosPress(int x, int y) {
 // Touch
 // ============================================================================
 bool readTouch(int& x, int& y) {
-  if (!ts.touched()) return false;
-  TS_Point p = ts.getPoint();
-  if (p.z < TS_MIN_Z) return false;
+  int rx, ry;
+  if (!halTouchRaw(rx, ry)) return false;
 #if TOUCH_DEBUG
-  Serial.printf("raw x=%d y=%d z=%d\n", p.x, p.y, p.z);
+  Serial.printf("raw x=%d y=%d\n", rx, ry);
 #endif
   // raw -> landscape (rotation 1) coordinates first
   int lx, ly;
   if (S.calValid) {                                 // on-screen calibration
-    lx = (int)lroundf(S.cal[0] * p.x + S.cal[1] * p.y + S.cal[2]);
-    ly = (int)lroundf(S.cal[3] * p.x + S.cal[4] * p.y + S.cal[5]);
-  } else {                                          // defaults from config.h
-    lx = map(p.x, TS_MINX, TS_MAXX, 0, 319);
-    ly = map(p.y, TS_MINY, TS_MAXY, 0, 239);
-    if (TOUCH_FLIP_X) lx = 319 - lx;
-    if (TOUCH_FLIP_Y) ly = 239 - ly;
+    lx = (int)lroundf(S.cal[0] * rx + S.cal[1] * ry + S.cal[2]);
+    ly = (int)lroundf(S.cal[3] * rx + S.cal[4] * ry + S.cal[5]);
+  } else {                                          // board defaults (display_hal.h)
+    halTouchGuess(rx, ry, lx, ly);
   }
-  lx = constrain(lx, 0, 319);
-  ly = constrain(ly, 0, 239);
+  lx = constrain(lx, 0, HAL_LW - 1);
+  ly = constrain(ly, 0, HAL_LH - 1);
   // then turned to match the display rotation
   switch (S.rot) {
-    case 0:  x = 239 - ly; y = lx;       break;
-    case 2:  x = ly;       y = 319 - lx; break;
-    case 3:  x = 319 - lx; y = 239 - ly; break;
-    default: x = lx;       y = ly;       break;
+    case 0:  x = HAL_LH - 1 - ly; y = lx;              break;
+    case 2:  x = ly;              y = HAL_LW - 1 - lx; break;
+    case 3:  x = HAL_LW - 1 - lx; y = HAL_LH - 1 - ly; break;
+    default: x = lx;              y = ly;              break;
   }
   return true;
 }
@@ -3828,8 +3846,9 @@ void onSetupPress(int x, int y) {
     }
     return;
   }
-  int r = setupFirst() + (y - TITLE_H) / setupRowH();
-  if (r >= setupLast()) return;
+  int pos = setupFirst() + (y - TITLE_H) / setupRowH();
+  if (pos >= setupLast()) return;
+  int r = SETUP_ORDER[pos];
   switch (r) {
     case R_SSID: showWifi(); break;
     case R_PASS: showKeyboard(KT_PASS, "Wi-Fi password for " + S.ssid, S.pass); break;
@@ -3845,8 +3864,10 @@ void onSetupPress(int x, int y) {
     }
     case R_CAL: startCalibration(); break;
     case R_INV:
-      S.invert = !S.invert;
-      tft.invertDisplay(S.invert);
+    case R_SWAP:
+      if (r == R_INV) S.invert = !S.invert;
+      else S.swapRB = !S.swapRB;
+      halSetPanelOpts(S.invert, S.swapRB);
       saveSettings();
       showSetup();
       break;
@@ -3976,8 +3997,8 @@ void handleTouch() {
 // Wi-Fi: http://<display-ip>/ shows the live screen with a "Save PNG" button;
 //        http://<display-ip>/screen.bmp is the raw image.
 // ============================================================================
-static uint8_t shotRgb[320 * 3];
-static uint8_t shotOut[320 * 3 + 2];
+static uint8_t shotRgb[HAL_MAXW * 3];
+static uint8_t shotOut[HAL_MAXW * 3 + 2];
 
 void sendScreenSerial() {
   const int W = L.W, H = L.H;
@@ -4070,6 +4091,10 @@ void handleGetSettings() {
   j += String(S.rot);
   j += ",\"invert\":";
   j += S.invert ? "true" : "false";
+  j += ",\"swaprb\":";
+  j += S.swapRB ? "true" : "false";
+  j += ",\"panelopts\":";
+  j += HAL_PANEL_OPTS ? "true" : "false";
   j += ",\"cal\":";
   j += S.calValid ? "true" : "false";
   j += ",\"wf\":";
@@ -4122,7 +4147,11 @@ void handlePostSettings() {
   }
   if (web.hasArg("invert")) {
     bool v = web.arg("invert") == "1";
-    if (v != S.invert) { S.invert = v; tft.invertDisplay(S.invert); }
+    if (v != S.invert) { S.invert = v; halSetPanelOpts(S.invert, S.swapRB); }
+  }
+  if (web.hasArg("swaprb")) {
+    bool v = web.arg("swaprb") == "1";
+    if (v != S.swapRB) { S.swapRB = v; halSetPanelOpts(S.invert, S.swapRB); }
   }
   if (web.hasArg("wf")) {
     bool v = web.arg("wf") == "1";
@@ -4257,18 +4286,14 @@ void splash(const char* line) {
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
-  pinMode(LED_R, OUTPUT); pinMode(LED_G, OUTPUT); pinMode(LED_B, OUTPUT);
+  halLedBegin();
   setLed(false, false, true);
 
   loadSettings();
 
-  tft.init();
-  touchSPI.begin(XPT2046_CLK, XPT2046_MISO, XPT2046_MOSI, XPT2046_CS);
-  ts.begin(touchSPI);
-  ts.setRotation(1);                                // raw coords; rotation handled in readTouch()
-
+  halBegin();                                       // panel, backlight and touch (display_hal.h)
   applyRotation();
-  tft.invertDisplay(S.invert);
+  halSetPanelOpts(S.invert, S.swapRB);
   initMacroDefaults();
   for (int i = 0; i < NBANDS; i++) bandMem[i] = BANDS[i].def;
   for (int i = 0; i < HIST; i++) { hist[i] = DB_MIN; histTx[i] = false; }
@@ -4282,13 +4307,14 @@ void setup() {
   splash("tap: reset rotation   hold: calibrate");
   bool rescue = false, calibrate = false;
   uint32_t t0 = millis();
-  while (millis() - t0 < 1800) { if (ts.touched()) { rescue = true; break; } delay(20); }
+  int trx, try_;
+  while (millis() - t0 < 1800) { if (halTouchRaw(trx, try_)) { rescue = true; break; } delay(20); }
   if (rescue) {
     S.rot = 1;
     saveSettings();
     applyRotation();
     uint32_t held = millis();
-    while (ts.touched()) {
+    while (halTouchRaw(trx, try_)) {
       if (!calibrate && millis() - held > 3000) { calibrate = true; splash("release to start calibration"); }
       delay(20);
     }
@@ -4304,13 +4330,38 @@ void setup() {
     while (wifiConfigured() && WiFi.status() != WL_CONNECTED && millis() - t1 < 8000) delay(100);
   }
 
+  // boards without a tested touch default ask for the four taps once
+  if (TOUCH_CAL_REQUIRED && !S.calValid) calibrate = true;
+
   if (calibrate) startCalibration();
   else if (rescue || (!DEMO_MODE && !wifiConfigured())) showSetup();
   else showMain();
 }
 
+#if HAL_KIND == HAL_TAB5
+// The Tab5's Wi-Fi is an ESP32-C6 running Espressif's ESP-Hosted firmware. If it is older
+// than what this build expects, fetch the matching radio firmware and restart once.
+void checkRadioUpdate() {
+  static bool done = false;
+  if (done || WiFi.status() != WL_CONNECTED) return;
+  done = true;
+  if (!hostedHasUpdate()) return;
+  splash("Updating the Wi-Fi radio, please wait");
+  Serial.printf("ESP-Hosted radio update from %s\n", hostedGetUpdateURL());
+  if (updateEspHostedSlave()) {
+    splash("Radio updated, restarting");
+    delay(1500);
+    ESP.restart();
+  }
+  showMain();
+}
+#else
+void checkRadioUpdate() {}
+#endif
+
 void loop() {
   handleTouch();
+  checkRadioUpdate();
   pollSerialCmd();
   pollWeb();
 

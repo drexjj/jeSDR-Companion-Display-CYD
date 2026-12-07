@@ -58,7 +58,10 @@ jobs:
       - name: Build all boards
         env:
           PLATFORMIO_BUILD_FLAGS: '-DFW_VERSION=\"${{ steps.ver.outputs.version }}\"'
-        run: pio run -e esp32-32e -e esp32-32e-st7789 -e cyd -e cyd2usb -e cyd2usb-st7789
+        run: |
+          pio run -e esp32-32e -e esp32-32e-st7789 -e cyd -e cyd2usb -e cyd2usb-st7789 \
+                  -e jc2432w328c -e cyd32c -e fnk0103 -e cyd35r -e cyd35c -e awok -e rlphantom \
+                  -e fnk0104b -e fnk0104n -e crowpanel7 -e tab5
 
       - name: Build the web flasher site
         run: python scripts/make_site.py "${{ steps.ver.outputs.version }}" _site

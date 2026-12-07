@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>jeSDR Companion Display: your sBitx on a pocket touchscreen</title>
-<meta name="description" content="Put jeSDR's waterfall, S-meter, controls, FT8 decodes, CW decoder and macros on a low-cost 2.8 inch ESP32 touchscreen next to your sBitx. Flash it from your browser in a minute.">
+<meta name="description" content="Put jeSDR's waterfall, S-meter, controls, FT8 decodes, CW decoder and macros on a low-cost ESP32 touchscreen (2.4 to 7 inch, or an M5Stack Tab5) next to your sBitx. Flash it from your browser in a minute.">
 <meta name="theme-color" content="#0B0F14">
 <link rel="icon" href="img/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="img/jesdr-icon-32.png">
 <link rel="apple-touch-icon" href="img/jesdr-icon-180.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="jeSDR Companion Display">
-<meta property="og:description" content="Your sBitx at a glance: jeSDR's waterfall, meters, controls and decoders on a 2.8 inch ESP32 touchscreen. Flash it from your browser.">
+<meta property="og:description" content="Your sBitx at a glance: jeSDR's waterfall, meters, controls and decoders on an ESP32 touchscreen. Flash it from your browser.">
 <meta property="og:url" content="https://drexjj.github.io/jeSDR-Companion-Display-CYD/">
 <meta property="og:image" content="https://drexjj.github.io/jeSDR-Companion-Display-CYD/img/jesdr-social.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -124,6 +124,7 @@
   /* install */
   .install-card { background: linear-gradient(180deg,#121b26,#0f161f); border: 1px solid var(--edge); border-radius: 18px; padding: 30px; margin-top: 30px; box-shadow: 0 0 0 1px rgba(0,147,253,.08), 0 30px 80px rgba(0,0,0,.35); }
   .steps { display: grid; grid-template-columns: 1.2fr .8fr; gap: 30px; }
+  @media (min-width: 861px) { .steps > div:last-child { position: sticky; top: 84px; align-self: start; } }
   @media (max-width: 860px) { .steps { grid-template-columns: 1fr; } }
   .step-h { font: 700 13px/1 var(--mono); color: var(--amber); letter-spacing: .1em; text-transform: uppercase; margin: 0 0 12px; }
   .boards { display: grid; gap: 10px; }
@@ -140,8 +141,11 @@
   .tips li { margin: 6px 0; }
 
   /* hardware */
-  .hw { display: grid; grid-template-columns: repeat(3,1fr); gap: 18px; margin-top: 30px; }
+  .hw { display: grid; grid-template-columns: repeat(2,1fr); gap: 18px; margin-top: 30px; }
   @media (max-width: 960px) { .hw { grid-template-columns: 1fr; } }
+  .bgroup { font: 700 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin: 14px 2px 2px; }
+  .bgroup:first-child { margin-top: 0; }
+  .board .beta { font: 700 10px/1 var(--mono); letter-spacing: .08em; color: var(--amber); border: 1px solid rgba(253,185,6,.45); border-radius: 4px; padding: 2px 5px; margin-left: 6px; vertical-align: 2px; }
   .hwc { background: var(--panel); border: 1px solid var(--edge); border-radius: 16px; padding: 22px; display: flex; flex-direction: column; }
   .hwc .tag { align-self: flex-start; font: 700 11px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; padding: 6px 9px; border-radius: 6px; margin-bottom: 14px; }
   .tag.rec { background: rgba(253,185,6,.15); color: var(--yellow); border: 1px solid rgba(253,185,6,.4); }
@@ -222,7 +226,7 @@
       <img class="logo" src="img/jesdr-logo-dark-600.png" srcset="img/jesdr-logo-dark-600.png 1x, img/jesdr-logo-dark-1200.png 2x" alt="jeSDR" width="600" height="290">
       <h1><span class="grad">Companion Display</span><br>your sBitx at a glance.</h1>
       <p class="lead">A live waterfall, real S-meter, operator controls, FT8 decodes, a CW decoder and one-tap macros,
-        on a 2.8" ESP32 touchscreen that sits right next to your radio. It talks to jeSDR over Wi-Fi.
+        on an ESP32 touchscreen, from a pocket-size 2.4" board to a 7" panel, that sits right next to your radio. It talks to jeSDR over Wi-Fi.
         Nothing to install on the sBitx.</p>
       <div class="actions">
         <a class="btn primary" href="#install">⚡ Install from your browser</a>
@@ -243,7 +247,7 @@
 
 <div class="stats">
   <div class="wrap">
-    <div class="stat"><b class="grad">5</b><span>supported boards</span></div>
+    <div class="stat"><b class="grad">16</b><span>supported boards</span></div>
     <div class="stat"><b class="grad">0</b><span>things to install on the radio</span></div>
     <div class="stat"><b class="grad">1</b><span>click to flash</span></div>
     <div class="stat"><b class="grad">~$10</b><span>to get started</span></div>
@@ -313,7 +317,8 @@
           <div class="version" id="version">loading version…</div>
           <ul class="tips">
             <li>Use <b>Chrome</b> or <b>Edge</b> on a computer. Phones and Safari can't flash.</li>
-            <li>No port listed? Install the <b>CH340</b> USB driver or try another cable.</li>
+            <li>No port listed? Install the <b>CH340</b> (or CP210x) USB driver or try another cable.</li>
+            <li>First start on a board marked <b>NEW</b>: tap the four targets to set up touch.</li>
             <li>Won't connect? Hold <b>BOOT</b> while you press Install.</li>
             <li><b>Erase device</b> clears saved settings. Leave it off for updates.</li>
           </ul>
@@ -327,8 +332,8 @@
   <div class="wrap">
     <div class="kicker reveal">Get the hardware</div>
     <h2 class="reveal">Pick up a board <span class="grad">for the price of a pizza.</span></h2>
-    <p class="lead reveal">Any of these 2.8" ESP32 touch displays works. They come from several makers, so check the model
-      number in the listing against the one below.</p>
+    <p class="lead reveal">Sixteen ESP32 touch displays are supported, from 2.4" to 7". They come from several makers, so
+      check the model number in the listing against the installer's list.</p>
     <div class="hw">
       <div class="hwc reveal">
         <span class="tag rec">Recommended</span>
@@ -353,6 +358,17 @@
         </ul>
       </div>
       <div class="hwc reveal">
+        <span class="tag pop">Bigger screens</span>
+        <h3>3.5" to 7" and the Tab5</h3>
+        <p>Room for a much taller waterfall. Big panels show the interface at twice the size, easy to read from the operating chair.</p>
+        <div class="spec">Elecrow CrowPanel <b>Advance</b> 7.0" (ESP32-S3, 800x480)<br>M5Stack Tab5 (ESP32-P4, 5" 1280x720)<br>Freenove ESP32-S3 2.8" / 3.5" · Sunton 3.2" / 3.5"</div>
+        <ul class="buy">
+          <li><a href="https://www.elecrow.com/crowpanel-advance-7-0-hmi-esp32-ai-display-800x480-artificial-intelligent-ips-touch-screen-support-meshtastic-and-arduino-lvgl-micropython.html" target="_blank" rel="noopener">Elecrow: CrowPanel Advance 7.0" <small>ESP32-S3 version</small></a></li>
+          <li><a href="https://docs.m5stack.com/en/core/Tab5" target="_blank" rel="noopener">M5Stack Tab5 <small>maker's page</small></a></li>
+          <li><a href="https://store.freenove.com/products/fnk0104" target="_blank" rel="noopener">Freenove ESP32-S3 Display <small>FNK0104</small></a></li>
+        </ul>
+      </div>
+      <div class="hwc reveal">
         <span class="tag acc">Also handy</span>
         <h3>Finishing touches</h3>
         <p>Most boards include a stylus. Resistive touch works best with it or a fingernail.</p>
@@ -364,6 +380,9 @@
         </ul>
       </div>
     </div>
+    <p class="note">The CrowPanel must be the <b>Advance</b> 7.0" with the ESP32-S3 (800x480); the plain HMI 7.0" and the newer
+      ESP32-P4 CrowPanels are different boards. Boards marked "new" in the installer have not been tested on hardware by
+      this project yet: please report how yours does on GitHub.</p>
     <p class="note">These are links to third-party sellers, not affiliate links, and neither this project nor jeSDR is
       affiliated with them. Listings and prices change, so check the model number and the photos before you buy.</p>
   </div>
@@ -403,10 +422,12 @@
         <li><span class="h">📻</span><div><b>The jeSDR community</b><span>Everyone who tests, reports bugs, shares ideas and
           answers questions, including the Radio &amp; Electronics Hub on Discord. Thank you.</span></div></li>
         <li><span class="h">🔧</span><div><b>The sBitx</b><span>jeSDR builds on the sBitx hardware by HF Signals.</span></div></li>
-        <li><span class="h">🧩</span><div><b>Open-source building blocks</b><span><a href="https://github.com/Bodmer/TFT_eSPI">TFT_eSPI</a>,
+        <li><span class="h">🧩</span><div><b>Open-source building blocks</b><span><a href="https://github.com/lovyan03/LovyanGFX">LovyanGFX</a>,
+          <a href="https://github.com/pioarduino/platform-espressif32">pioarduino</a>,
           <a href="https://github.com/PaulStoffregen/XPT2046_Touchscreen">XPT2046_Touchscreen</a>,
           <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a>, <a href="https://hamlib.github.io/">Hamlib</a>
-          and the <a href="https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display">Cheap Yellow Display</a> community.</span></div></li>
+          and the <a href="https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display">Cheap Yellow Display</a> community.
+          Board research for the extra displays leaned on <a href="https://squachwatch.com/">SquachWatch</a>'s list of supported hardware.</span></div></li>
         <li><span class="h">⭐</span><div><b>Free ways to help</b><span><a href="https://github.com/drexjj/jeSDR-Companion-Display-CYD">Star the repo</a>,
           report issues, share a photo of your setup, or tell your club about it.</span></div></li>
       </ul>
@@ -454,11 +475,25 @@
 <script>
   // ---- installer: boards ----
   const BOARDS = [
+    { group: "2.8\" ESP32 boards (the originals)" },
     { env: "esp32-32e",        name: "2.8\" ESP32-32E module",                  note: "E32R28T with ILI9341. \"ESP32-32E\" is printed on the module." },
     { env: "esp32-32e-st7789", name: "2.8\" ESP32-32E module, ST7789 version",  note: "Newer E32R28T-1 boards. Use if the option above shows a garbled or blank picture." },
     { env: "cyd",              name: "ESP32-2432S028R (CYD), one USB port",     note: "The classic Cheap Yellow Display, micro-USB only." },
     { env: "cyd2usb",          name: "ESP32-2432S028R, two USB ports",          note: "Micro-USB + USB-C with an ILI9341 panel (most two-port boards)." },
     { env: "cyd2usb-st7789",   name: "ESP32-2432S028R, two USB ports, ST7789",  note: "Use if the two-port option shows a garbled or blank picture." },
+    { group: "More Cheap Yellow Displays (ESP32)" },
+    { env: "jc2432w328c", name: "JC2432W328C 2.8\" capacitive", beta: 1, note: "DIYmalls / Guition CYD with capacitive touch (no stylus needed)." },
+    { env: "cyd32c",      name: "ESP32-2432S032C 3.2\" capacitive", beta: 1, note: "Sunton 3.2\" IPS with GT911 capacitive touch." },
+    { env: "fnk0103",     name: "Freenove FNK0103 3.2\"", beta: 1, note: "Freenove's 3.2\" ESP32 display with resistive touch." },
+    { env: "cyd35r",      name: "ESP32-3248S035R 3.5\" resistive", beta: 1, note: "Sunton 3.5\" 480x320, resistive touch." },
+    { env: "cyd35c",      name: "ESP32-3248S035C 3.5\" capacitive", beta: 1, note: "Sunton 3.5\" 480x320, GT911 capacitive touch." },
+    { env: "awok",        name: "AWOK 2.4\"", beta: 1, note: "AWOK 2.4\" (ESP32 Marauder v6.1 layout)." },
+    { env: "rlphantom",   name: "RL Phantom 2.4\"", beta: 1, note: "Sunton ESP32-2432S024R with resistive touch." },
+    { group: "ESP32-S3 and ESP32-P4" },
+    { env: "fnk0104b",    name: "Freenove ESP32-S3 Display 2.8\"", beta: 1, note: "FNK0104B (or LCDwiki ES3C28P), capacitive touch." },
+    { env: "fnk0104n",    name: "Freenove ESP32-S3 Display 3.5\"", beta: 1, note: "FNK0104N (or LCDwiki ES3C35P), ST77922 panel, capacitive touch." },
+    { env: "crowpanel7",  name: "Elecrow CrowPanel Advance 7.0\"", beta: 1, note: "ESP32-S3, 800x480. The Advance series only, not the plain HMI 7.0\"." },
+    { env: "tab5",        name: "M5Stack Tab5", beta: 1, note: "ESP32-P4, 5\" 1280x720. Updates its Wi-Fi radio once on the first connection if needed." },
   ];
   const list = document.getElementById("boards");
   const installer = document.getElementById("installer");
@@ -466,17 +501,27 @@
     installer.setAttribute("manifest", "firmware/manifest-" + env + ".json");
     document.querySelectorAll(".board").forEach(el => el.classList.toggle("sel", el.dataset.env === env));
   }
-  BOARDS.forEach((b, i) => {
+  let first = true;
+  BOARDS.forEach(b => {
+    if (b.group) {
+      const g = document.createElement("div");
+      g.className = "bgroup";
+      g.textContent = b.group;
+      list.appendChild(g);
+      return;
+    }
     const el = document.createElement("label");
     el.className = "board";
     el.dataset.env = b.env;
-    el.innerHTML = '<input type="radio" name="board"' + (i ? "" : " checked") + '><div><b></b><span></span></div>';
+    el.innerHTML = '<input type="radio" name="board"' + (first ? " checked" : "") + '><div><b></b><span></span></div>';
+    first = false;
     el.querySelector("b").textContent = b.name;
+    if (b.beta) { const t = document.createElement("i"); t.className = "beta"; t.textContent = "NEW"; t.style.fontStyle = "normal"; el.querySelector("b").appendChild(t); }
     el.querySelector("span").textContent = b.note;
     el.querySelector("input").addEventListener("change", () => select(b.env));
     list.appendChild(el);
   });
-  select(BOARDS[0].env);
+  select(BOARDS[1].env);
   fetch("firmware/version.json", { cache: "no-store" })
     .then(r => r.json())
     .then(v => { document.getElementById("version").textContent = "Firmware " + v.version + " · built " + v.built; })
