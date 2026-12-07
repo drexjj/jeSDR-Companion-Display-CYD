@@ -93,6 +93,13 @@ input[type=checkbox]{width:auto;justify-self:start}
   next tuning step, hold for LOCK. -1 = not connected. The 2.8in CYD boards default to A 35, B 22 (connector P3)
   and button 27 (CN1). If each click moves two or four steps, lower "Steps per click".</div>
   <label>FT8 distances<select id=miles><option value=0>Kilometers</option><option value=1>Miles</option></select></label>
+  <h2 style="margin-top:20px">Backup</h2>
+  <div class=row><button type=button onclick="location.href='/api/backup'">Download settings</button>
+    <button type=button onclick="$('restfile').click()">Restore from file</button>
+    <input type=file id=restfile accept=".txt,text/plain" style="display:none" onchange="restore(this)"></div>
+  <div class=hint>Everything the display saves: Wi-Fi, calibration, memories, macros and settings. The file holds
+  your Wi-Fi password, so keep it private. Restoring replaces all settings and restarts the display; from a
+  different board the touch calibration and knob pins are left out.</div>
   <h2 style="margin-top:20px">Firmware</h2>
   <div class=hint id=otast>-</div>
   <div class=row><button type=button id=otachk onclick="ota('check')">Check for update</button>
@@ -184,6 +191,11 @@ function otaShow(o,v){if(!o)return;
   let t='Installed v'+v+'. ';
   if(o.state==3)t+='v'+o.remote+' is available.';else if(o.state==4)t+=o.msg;else t+=OTA_TXT[o.state]||'';
   $('otast').textContent=t;$('otains').style.display=o.state==3?'':'none';}
+async function restore(inp){
+  const f=inp.files[0];inp.value='';if(!f)return;
+  if(!confirm('Replace all settings with '+f.name+' and restart the display?'))return;
+  try{const r=await fetch('/api/restore',{method:'POST',headers:{'Content-Type':'text/plain'},body:await f.text()});
+    msg(await r.text(),!r.ok);}catch(e){msg('Failed',true);}}
 async function ota(a){
   if(a=='install'&&!confirm('Install the update now? The display downloads it and restarts.'))return;
   try{const r=await fetch('/api/ota',{method:'POST',body:new URLSearchParams({action:a})});

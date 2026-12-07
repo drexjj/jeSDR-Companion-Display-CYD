@@ -45,6 +45,7 @@
 #include <HTTPUpdate.h>
 #include <esp_ota_ops.h>
 #include <esp_system.h>
+#include <nvs.h>
 #include <WiFiUdp.h>
 #include <WebServer.h>
 #include <SPI.h>
@@ -590,6 +591,7 @@ int rigTimeouts = 0;
 uint32_t lastGoodReply = 0;
 uint32_t rigLastTry = 0;
 bool strengthUnsupported = false, powerUnsupported = false, swrUnsupported = false;
+uint8_t strengthErrs = 0, powerErrs = 0, swrErrs = 0;   // error replies in a row; 3 = unsupported
 
 void setOnline(bool on) {
   if (rig.online != on) {
@@ -609,6 +611,9 @@ bool rigConnect() {
   rc.setNoDelay(true);
   rigTimeouts = 0;
   capsPending = true;
+  // ask again for readings an earlier connection refused (jeSDR may have been starting up)
+  strengthUnsupported = powerUnsupported = swrUnsupported = false;
+  strengthErrs = powerErrs = swrErrs = 0;
   return true;
 }
 
@@ -617,11 +622,22 @@ void rigDrop() {
   setOnline(false);
 }
 
+// Send one rigctld command as a single packet. A send that fails (the socket's buffers full,
+// as happens when the network is short of memory) counts as a timeout right away instead of
+// waiting 300 ms for a reply that can't come.
+bool rigSend(const char* cmd) {
+  char b[64];
+  int n = snprintf(b, sizeof b, "%s\n", cmd);
+  if (n <= 0 || n >= (int)sizeof b) return false;
+  if (rc.write((const uint8_t*)b, n) == (size_t)n) return true;
+  if (++rigTimeouts >= 3) rigDrop();
+  return false;
+}
+
 RigResult rigQuery(const char* cmd, String out[], int n) {
   if (!rigConnect()) return RIG_TIMEOUT;
   while (rc.available()) rc.read();
-  rc.print(cmd);
-  rc.print('\n');
+  if (!rigSend(cmd)) return RIG_TIMEOUT;
   for (int i = 0; i < n; i++) {
     String s = rc.readStringUntil('\n');
     if (s.length() == 0) {
@@ -646,8 +662,7 @@ bool rigSet(const char* cmd) {
   if (DEMO_MODE) return true;
   if (!rigConnect()) return false;
   while (rc.available()) rc.read();
-  rc.print(cmd);
-  rc.print('\n');
+  if (!rigSend(cmd)) return false;
   String s = rc.readStringUntil('\n');
   s.trim();
   if (s.length() == 0) { if (++rigTimeouts >= 3) rigDrop(); return false; }
@@ -753,11 +768,12 @@ void pollRig() {
     if (!strengthUnsupported) {
       RigResult res = rigQuery("l STRENGTH", r, 1);
       if (res == RIG_OK) {
+        strengthErrs = 0;
         rig.strength = r[0].toInt();
         rig.strengthOk = true;
         pushSample(rig.strength, false);
         dMeter = true;
-      } else if (res == RIG_ERR) {
+      } else if (res == RIG_ERR && ++strengthErrs >= 3) {
         strengthUnsupported = true;
         rig.strengthOk = false;
         dMeter = true;
@@ -766,13 +782,13 @@ void pollRig() {
   } else {
     if (!powerUnsupported) {
       RigResult res = rigQuery("l RFPOWER_METER_WATTS", r, 1);
-      if (res == RIG_OK) rig.watts = r[0].toFloat();
-      else if (res == RIG_ERR) { powerUnsupported = true; rig.watts = -1; }
+      if (res == RIG_OK) { powerErrs = 0; rig.watts = r[0].toFloat(); }
+      else if (res == RIG_ERR && ++powerErrs >= 3) { powerUnsupported = true; rig.watts = -1; }
     }
     if (!swrUnsupported) {
       RigResult res = rigQuery("l SWR", r, 1);
-      if (res == RIG_OK) rig.swr = r[0].toFloat();
-      else if (res == RIG_ERR) { swrUnsupported = true; rig.swr = -1; }
+      if (res == RIG_OK) { swrErrs = 0; rig.swr = r[0].toFloat(); }
+      else if (res == RIG_ERR && ++swrErrs >= 3) { swrUnsupported = true; rig.swr = -1; }
     }
     pushSample(DB_MAX, true);
     dMeter = true;
@@ -1958,6 +1974,8 @@ int httpHeaders(Client& c, uint32_t t0, uint32_t limitMs) {
 }
 volatile bool spriteLoanReq = false, spriteLoaned = false;
 
+TaskHandle_t tciTaskH = nullptr, conTaskH = nullptr, spotTaskH = nullptr;
+
 void memReport(const char* what) {
   // MALLOC_CAP_8BIT: memory that data and network buffers can use (ESP.getFreeHeap() on the
   // classic ESP32 also counts instruction RAM, which they can't)
@@ -1965,6 +1983,10 @@ void memReport(const char* what) {
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
                 (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
+  if (!strcmp(what, "running") && tciTaskH)    // stack each task has never used (bytes): near 0 = too small
+    Serial.printf("[mem] stack headroom: tci %u, console %u, spots %u, loop %u\n",
+                  (unsigned)uxTaskGetStackHighWaterMark(tciTaskH), (unsigned)uxTaskGetStackHighWaterMark(conTaskH),
+                  (unsigned)uxTaskGetStackHighWaterMark(spotTaskH), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
 }
 
 // Only one HTTPS session at a time: two would never fit on the boards without PSRAM.
@@ -6293,7 +6315,7 @@ void onMainPress(Target t, int x, int y) {
       for (int i = 0; i < nDigits; i++)
         if (rx >= digits[i].x0 - 2 && rx <= digits[i].x1 + 2) {
           tuneStep = digits[i].place;
-          dHeader = dTiles = true;
+          dHeader = dTiles = dSub = true;               // the STEP badge too
           break;
         }
       break;
@@ -6807,6 +6829,158 @@ void handleCalibrate() {
   web.send(200, "application/json", "{\"ok\":true}");
 }
 
+// ---- Settings backup and restore ------------------------------------------------------------
+// A text file with every key in the "jesdr" settings namespace, one per line:
+//   jeSDR companion settings 1 <board env>
+//   <type> <key> <value>       type: u8 i8 u16 i16 u32 i32 str blob; str is %-escaped, blob is hex
+// Reading the namespace (not a fixed list) means new settings are backed up without changes here.
+const char BACKUP_MAGIC[] = "jeSDR companion settings 1";
+
+String pctEsc(const char* v) {
+  String o;
+  for (const char* p = v; *p; p++) {
+    uint8_t c = *p;
+    if (c < 0x21 || c == '%' || c > 0x7E) { char b[4]; snprintf(b, sizeof b, "%%%02X", c); o += b; }
+    else o += (char)c;
+  }
+  return o;
+}
+
+void handleBackup() {
+  if (!webAuth()) return;
+  nvs_handle_t h;
+  if (nvs_open("jesdr", NVS_READONLY, &h) != ESP_OK) { web.send(500, "text/plain", "No settings saved yet"); return; }
+  web.sendHeader("Content-Disposition", String("attachment; filename=\"jesdr-companion-") + PIOENV + "-settings.txt\"");
+  web.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  web.send(200, "text/plain", "");
+  web.sendContent(String(BACKUP_MAGIC) + " " + (PIOENV[0] ? PIOENV : BOARD_NAME) + "\n");
+  nvs_iterator_t it = nullptr;
+  esp_err_t res = nvs_entry_find(NVS_DEFAULT_PART_NAME, "jesdr", NVS_TYPE_ANY, &it);
+  while (res == ESP_OK) {
+    nvs_entry_info_t e;
+    nvs_entry_info(it, &e);
+    String line;
+    char b[24];
+    switch (e.type) {
+      case NVS_TYPE_U8:  { uint8_t v;  nvs_get_u8(h, e.key, &v);  snprintf(b, sizeof b, "u8 %s %u", e.key, v); line = b; break; }
+      case NVS_TYPE_I8:  { int8_t v;   nvs_get_i8(h, e.key, &v);  snprintf(b, sizeof b, "i8 %s %d", e.key, v); line = b; break; }
+      case NVS_TYPE_U16: { uint16_t v; nvs_get_u16(h, e.key, &v); line = String("u16 ") + e.key + " " + v; break; }
+      case NVS_TYPE_I16: { int16_t v;  nvs_get_i16(h, e.key, &v); line = String("i16 ") + e.key + " " + v; break; }
+      case NVS_TYPE_U32: { uint32_t v; nvs_get_u32(h, e.key, &v); line = String("u32 ") + e.key + " " + v; break; }
+      case NVS_TYPE_I32: { int32_t v;  nvs_get_i32(h, e.key, &v); line = String("i32 ") + e.key + " " + v; break; }
+      case NVS_TYPE_STR: {
+        size_t n = 0;
+        if (nvs_get_str(h, e.key, nullptr, &n) == ESP_OK && n < 1024) {
+          char* v = (char*)malloc(n);
+          if (v && nvs_get_str(h, e.key, v, &n) == ESP_OK) line = String("str ") + e.key + " " + pctEsc(v);
+          free(v);
+        }
+        break;
+      }
+      case NVS_TYPE_BLOB: {
+        size_t n = 0;
+        if (nvs_get_blob(h, e.key, nullptr, &n) == ESP_OK && n <= 2048) {
+          uint8_t* v = (uint8_t*)malloc(n ? n : 1);
+          if (v && nvs_get_blob(h, e.key, v, &n) == ESP_OK) {
+            line = String("blob ") + e.key + " ";
+            line.reserve(line.length() + 2 * n);
+            for (size_t i = 0; i < n; i++) { char x[3]; snprintf(x, sizeof x, "%02x", v[i]); line += x; }
+          }
+          free(v);
+        }
+        break;
+      }
+      default: break;
+    }
+    if (line.length()) web.sendContent(line + "\n");
+    res = nvs_entry_next(&it);
+  }
+  nvs_release_iterator(it);
+  nvs_close(h);
+  web.sendContent("");
+}
+
+// Restore: check the whole file first, then replace every setting with the file's and restart.
+// From a different board the touch calibration and the knob pins are left out.
+void handleRestore() {
+  if (!webAuth()) return;
+  String body = web.arg("plain");
+  int nl = body.indexOf('\n');
+  String head = body.substring(0, nl < 0 ? body.length() : nl);
+  head.trim();
+  if (!head.startsWith(BACKUP_MAGIC)) { web.send(400, "text/plain", "That isn't a jeSDR companion settings file"); return; }
+  String from = head.substring(strlen(BACKUP_MAGIC));
+  from.trim();
+  String here = PIOENV[0] ? PIOENV : BOARD_NAME;
+  bool sameBoard = from == here;
+  // pass 1 checks, pass 2 writes
+  for (int pass = 0; pass < 2; pass++) {
+    nvs_handle_t h = 0;
+    if (pass == 1) {
+      if (nvs_open("jesdr", NVS_READWRITE, &h) != ESP_OK) { web.send(500, "text/plain", "Can't open the settings"); return; }
+      nvs_erase_all(h);
+    }
+    int pos = nl < 0 ? body.length() : nl + 1, lineNo = 1, count = 0;
+    while (pos < (int)body.length()) {
+      int e = body.indexOf('\n', pos);
+      if (e < 0) e = body.length();
+      String line = body.substring(pos, e);
+      pos = e + 1;
+      lineNo++;
+      line.trim();
+      if (!line.length()) continue;
+      int s1 = line.indexOf(' '), s2 = s1 < 0 ? -1 : line.indexOf(' ', s1 + 1);
+      String type = s1 < 0 ? line : line.substring(0, s1);
+      String key = s1 < 0 ? String() : (s2 < 0 ? line.substring(s1 + 1) : line.substring(s1 + 1, s2));
+      String val = s2 < 0 ? String() : line.substring(s2 + 1);
+      bool ok = key.length() > 0 && key.length() < NVS_KEY_NAME_MAX_SIZE;
+      if (ok && !sameBoard && (key == "cal" || key == "knA" || key == "knB" || key == "knS")) continue;
+      long n = val.toInt();
+      if (ok && type == "blob" && (val.length() % 2 || val.length() > 4096)) ok = false;
+      if (ok && type != "u8" && type != "i8" && type != "u16" && type != "i16" && type != "u32" && type != "i32" &&
+          type != "str" && type != "blob") ok = false;
+      if (!ok) {
+        if (h) nvs_close(h);
+        web.send(400, "text/plain", "Line " + String(lineNo) + " isn't a setting: nothing was changed");
+        return;
+      }
+      if (pass == 0) continue;
+      const char* k = key.c_str();
+      if (type == "u8") nvs_set_u8(h, k, (uint8_t)n);
+      else if (type == "i8") nvs_set_i8(h, k, (int8_t)n);
+      else if (type == "u16") nvs_set_u16(h, k, (uint16_t)n);
+      else if (type == "i16") nvs_set_i16(h, k, (int16_t)n);
+      else if (type == "u32") nvs_set_u32(h, k, (uint32_t)strtoul(val.c_str(), nullptr, 10));
+      else if (type == "i32") nvs_set_i32(h, k, (int32_t)n);
+      else if (type == "str") {
+        String v;
+        for (int i = 0; i < (int)val.length(); i++) {
+          if (val[i] == '%' && i + 2 < (int)val.length()) { v += (char)strtol(val.substring(i + 1, i + 3).c_str(), nullptr, 16); i += 2; }
+          else v += val[i];
+        }
+        nvs_set_str(h, k, v.c_str());
+      } else {
+        size_t len = val.length() / 2;
+        uint8_t* b = (uint8_t*)malloc(len ? len : 1);
+        if (b) {
+          for (size_t i = 0; i < len; i++) b[i] = (uint8_t)strtol(val.substring(2 * i, 2 * i + 2).c_str(), nullptr, 16);
+          nvs_set_blob(h, k, b, len);
+          free(b);
+        }
+      }
+      count++;
+    }
+    if (pass == 1) {
+      nvs_commit(h);
+      nvs_close(h);
+      web.send(200, "text/plain", String("Restored ") + count + " settings" +
+               (sameBoard ? "" : " (from a " + from + ": touch calibration and knob pins kept out)") + ". Restarting...");
+      delay(800);
+      ESP.restart();
+    }
+  }
+}
+
 void resetAllSettings() {
   prefs.begin("jesdr", false);
   prefs.clear();
@@ -6879,6 +7053,8 @@ void pollWeb() {
     web.on("/api/calibrate", HTTP_POST, handleCalibrate);
     web.on("/api/ota", HTTP_POST, handleOta);
     web.on("/api/reset", HTTP_POST, handleReset);
+    web.on("/api/backup", HTTP_GET, handleBackup);
+    web.on("/api/restore", HTTP_POST, handleRestore);
     webRoutes = true;
   }
   if (!webStarted) { web.begin(); webStarted = true; }
@@ -6960,9 +7136,9 @@ void setup() {
   if (!DEMO_MODE) {
     splash(wifiConfigured() ? ("Connecting to " + S.ssid).c_str() : "Wi-Fi not set up");
     startNetwork();
-    xTaskCreatePinnedToCore(tciTask, "tci", 6144, nullptr, 1, nullptr, 0);
-    xTaskCreatePinnedToCore(consoleTask, "console", 4096, nullptr, 1, nullptr, 0);
-    xTaskCreatePinnedToCore(spotTask, "spots", lowMem() ? 7168 : 12288, nullptr, 1, nullptr, 0);
+    xTaskCreatePinnedToCore(tciTask, "tci", 6144, nullptr, 1, &tciTaskH, 0);
+    xTaskCreatePinnedToCore(consoleTask, "console", 4096, nullptr, 1, &conTaskH, 0);
+    xTaskCreatePinnedToCore(spotTask, "spots", lowMem() ? 7168 : 12288, nullptr, 1, &spotTaskH, 0);
     uint32_t t1 = millis();
     while (wifiConfigured() && WiFi.status() != WL_CONNECTED && millis() - t1 < 8000) delay(100);
   }
@@ -7006,7 +7182,8 @@ void loop() {
   pollSerialCmd();
   pollWeb();
 
-  if (screen == SCR_MAIN || screen == SCR_MACROS || screen == SCR_DECODES || screen == SCR_HEARD) pollRig();
+  // every screen: TX, SWR and the guards must be seen wherever the operator is
+  if (screen != SCR_CAL && screen != SCR_OTA) pollRig();
   swrGuardPoll();
   if (screen == SCR_HEARD && heardDirty) drawHeard();
   if (screen == SCR_SPOTS && spotGen != splGen && millis() - splDrawn > 2000) drawSpotList();
@@ -7069,7 +7246,17 @@ void loop() {
   static uint32_t lastSec = 0;
   if (millis() - lastSec > 1000) {
     lastSec = millis();
-    if (screen == SCR_MAIN) { dSub = true; if (cwOn) dCtl = true; }
+    if (screen == SCR_MAIN) {
+      // the status line redraws when something in it changes; here only the clock's minute
+      // and the Wi-Fi state, which nothing else reports
+      static int lastMin = -1;
+      static bool lastWifi = false;
+      time_t now = time(nullptr);
+      int mn = now > 1700000000 ? (int)(now / 60) : -1;
+      bool wifi = WiFi.status() == WL_CONNECTED;
+      if (mn != lastMin || wifi != lastWifi) { lastMin = mn; lastWifi = wifi; dSub = true; }
+      if (cwOn) dCtl = true;
+    }
     if (screen == SCR_SETUP) { drawSetupStatus(); if (resetArmedAt && millis() - resetArmedAt > 4000) { resetArmedAt = 0; drawSetupRow(R_RESET); } }
     if (!DEMO_MODE && !ntpStarted && WiFi.status() == WL_CONNECTED) { configTzTime(LOCAL_TZ, NTP_SERVER); ntpStarted = true; }
     updateLed();

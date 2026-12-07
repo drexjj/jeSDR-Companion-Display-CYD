@@ -325,6 +325,10 @@ Everything on the SETUP screen can also be changed from the web page at `http://
 - **Display:** rotation and color inversion.
 - **FT macros:** M1–M4 for FT8, FT4 and FT2.
 - **Waterfall:** on/off, span and Flip IQ.
+- **Backup:** **Download settings** saves everything the display keeps (Wi-Fi, calibration, memories,
+  macros and every setting) to a text file; **Restore from file** loads one back and restarts. The file
+  holds your Wi-Fi password. From a different board type the touch calibration and knob pins are left
+  out. Use it before erasing the display, or to set up a second one.
 - **Firmware:** the installed version, **Check for update** and **Install update**.
 - **Calibrate touch:** starts the calibration on the display itself; follow the targets there.
 - **Reset all settings:** asks for confirmation first.
