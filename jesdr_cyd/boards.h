@@ -325,6 +325,7 @@
   #define HAL_LW          640
   #define HAL_LH          360
   #define TOUCH_CAL_REQUIRED 1
+  #define HAL_AUDIO_TAB5  1         // ES8388 speaker + ES7210 microphones (web_audio.h)
 #endif
 
 // ----------------------------------------------------------------------------------------

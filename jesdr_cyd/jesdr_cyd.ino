@@ -162,6 +162,9 @@ struct Settings {
   int8_t knA = KNOB_A, knB = KNOB_B, knSw = KNOB_SW;   // its pins (-1 = none)
   uint8_t knDiv = 0;        // encoder steps per click: index into KNOB_DIV
   bool knRev = false;       // turn the other way
+  bool audio = false;       // radio audio both ways over jeSDR's web interface (Tab5)
+  uint8_t vol = 5;          // speaker volume, 0..10
+  String webPass;           // jeSDR's web password (WEBPASS), if it asks for one
   String ftm[4];            // FT8/FT4/FT2 macros, "LABEL|text"
   float cal[6];             // raw -> landscape: lx = c0*rx + c1*ry + c2, ly = c3*rx + c4*ry + c5
 } S;
@@ -178,6 +181,13 @@ const uint8_t BRIGHT_PCT[] = {100, 75, 50, 25};
 const uint8_t DIM_MIN[] = {0, 1, 2, 5, 10, 30};
 extern volatile bool solarWant, solarDirty;
 extern uint32_t splitTxHz;
+bool webAudioUp();
+bool webAudioPlaying();
+bool webAudioKeyed();
+const char* webAudioStatus();
+void webAudioPtt(bool on);
+void webAudioBegin();
+bool webAudioPoll();
 extern bool splitFromSpot;
 uint32_t solarAt = 0, solarRetry = 0;          // last hamqsl.com fetch; next retry after a failure
 volatile bool otaCheckReq = false, otaInstallReq = false, otaDirty = false;
@@ -220,6 +230,9 @@ void loadSettings() {
   S.knSw      = prefs.getChar("knS", KNOB_SW);
   S.knDiv     = min((int)prefs.getUChar("knDiv", 0), 2);
   S.knRev     = prefs.getBool("knRev", false);
+  S.audio     = prefs.getBool("audio", false);
+  S.vol       = min((int)prefs.getUChar("vol", 5), 10);
+  S.webPass   = prefs.getString("wpass", "");
   S.calValid = prefs.getBytes("cal", S.cal, sizeof(S.cal)) == sizeof(S.cal);
   for (int i = 0; i < 4; i++) {
     char k[6];
@@ -268,6 +281,9 @@ void saveSettings() {
   prefs.putChar("knS", S.knSw);
   prefs.putUChar("knDiv", S.knDiv);
   prefs.putBool("knRev", S.knRev);
+  prefs.putBool("audio", S.audio);
+  prefs.putUChar("vol", S.vol);
+  prefs.putString("wpass", S.webPass);
   for (int i = 0; i < 4; i++) {
     char k[6];
     snprintf(k, sizeof k, "ftm%d", i + 1);
@@ -309,6 +325,10 @@ void computeLayout(uint8_t rot) {
     L.ctlH = 34;  L.ctlY = L.tileY - 37;
     L.scoY = 83;  L.scoH = L.ctlY - 2 - L.scoY;
     L.specH = max(26, L.scoH * 32 / 100);
+    L.ptt = {0, 0, 0, 0};
+#if defined(HAL_AUDIO_TAB5)
+    if (S.audio) { L.ptt = {114, 2, 80, 34}; L.freq.x = 198; L.freq.w = W - 198; }
+#endif
   } else {
     L.band  = {2, 2, 56, 34};
     L.mode  = {62, 2, 58, 34};
@@ -320,6 +340,10 @@ void computeLayout(uint8_t rot) {
     L.ctlH = 35;  L.ctlY = L.tileY - 38;
     L.scoY = 123; L.scoH = L.ctlY - 2 - L.scoY;
     L.specH = max(34, L.scoH * 28 / 100);
+    L.ptt = {0, 0, 0, 0};
+#if defined(HAL_AUDIO_TAB5)
+    if (S.audio) { L.ptt = {(int16_t)(W - 82), 2, 80, 34}; L.clock.w = W - 126 - 84; }
+#endif
   }
   (void)rot;
 }
@@ -3043,6 +3067,15 @@ void drawHeader() {
   int b = bandIndex(rig.freq);
   drawButton(L.band, "BAND", b >= 0 ? BANDS[b].name : "--");
   drawButton(L.mode, "MODE", curMode());
+  if (L.ptt.w) {                                   // push to talk: red while transmitting
+    bool k = webAudioKeyed();
+    uint16_t col = webAudioUp() ? C_RED : C_EDGE;
+    tft.fillRoundRect(L.ptt.x, L.ptt.y, L.ptt.w, L.ptt.h, 6, k ? C_RED : C_PANEL);
+    tft.drawRoundRect(L.ptt.x, L.ptt.y, L.ptt.w, L.ptt.h, 6, col);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(k ? C_TEXT : col, k ? C_RED : C_PANEL);
+    tft.drawString(k ? "TX" : "PTT", L.ptt.x + L.ptt.w / 2, L.ptt.y + L.ptt.h / 2, 4);
+  }
   // Draw into the sprite, or straight onto the screen on boards without PSRAM (and while a
   // sprite is missing). Directly, nothing is cleared first: the digits overwrite themselves
   // with their background, so the frequency doesn't flicker.
@@ -3177,6 +3210,7 @@ void drawSub() {
   if (CTL[C_NOTCH].on) x = drawBadge(x, y, "ANF", C_GREEN, limit);
   if (CTL[C_AGC].known) { snprintf(b, sizeof b, "AGC %s", agcName((int)CTL[C_AGC].value)); x = drawBadge(x, y, b, C_DIM, limit); }
   if (locked) x = drawBadge(x, y, "LOCK", C_AMBER, limit);
+  if (S.audio && L.ptt.w) x = drawBadge(x, y, "AUDIO", webAudioPlaying() ? C_GREEN : C_AMBER, limit);
   if (S.solar) {                                  // last: it gives way to everything above
     SolarData sd;
     if (solarSnap(sd)) {
@@ -3583,14 +3617,18 @@ void drawTitleBar(const char* title, const char* left, const char* right) {
 
 // ----- settings list (several pages) -----
 enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
-                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB, R_FW, R_RESET, R_COUNT };
+                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB, R_AUDIO, R_VOL, R_FW, R_RESET, R_COUNT };
 // rows shown, in order (color inversion and red/blue swap only exist on SPI panels)
 #if HAL_PANEL_OPTS
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
                                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB, R_FW, R_RESET};
 #else
 const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV,
-                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB, R_FW, R_RESET};
+                               R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB,
+#if defined(HAL_AUDIO_TAB5)
+                               R_AUDIO, R_VOL,
+#endif
+                               R_FW, R_RESET};
 #endif
 const int SETUP_N = sizeof(SETUP_ORDER);
 const int SETUP_PER_PAGE = 6;
@@ -3611,7 +3649,7 @@ const char* setupLabel(int r) {
   static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "Rotation", "Calibrate touch",
                                         "Invert colors", "Swap red/blue", "Waterfall", "Span", "Flip IQ",
                                         "Peak hold", "WF black level", "WF contrast", "Band plan", "Distance",
-                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data", "Tuning knob", "Firmware",
+                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data", "Tuning knob", "Radio audio", "Speaker volume", "Firmware",
                                         "Reset settings"};
   return LABELS[r];
 }
@@ -3650,6 +3688,8 @@ String setupValue(int r) {
     case R_NIGHT:  return S.night ? "On" : "Off";
     case R_SOLAR:  return S.solar ? "On" : "Off";
     case R_KNOB:   return knobRowText();
+    case R_AUDIO:  return S.audio ? String(webAudioStatus()) : String("Off");
+    case R_VOL:    return String(S.vol * 10) + "%";
     case R_FW:     return otaRowText();
     case R_RESET: return (resetArmedAt && millis() - resetArmedAt < 4000) ? "Tap again" : "";
   }
@@ -5041,6 +5081,7 @@ void swrGuardPoll() {
   if (millis() - overSince < 300) return;     // two readings over the limit
   tripped = true;
   macroStop();                                // stop whatever was sending
+  webAudioPtt(false);
   if (!DEMO_MODE) rigSet("T 0");              // and drop PTT
   char t[40];
   snprintf(t, sizeof t, "SWR %.1f: TX STOPPED", rig.swr);
@@ -5733,6 +5774,7 @@ const uint8_t DIM_LEVEL = 12;                 // dimmed backlight, out of 255
 uint32_t lastActivity = 0;
 bool dimmed = false;
 volatile bool themeDirty = false;
+volatile bool relayoutDirty = false;            // the screen's layout changed (the PTT button)
 
 uint8_t brightLevel() { return (uint8_t)(BRIGHT_PCT[S.bright] * 255 / 100); }
 
@@ -6068,6 +6110,26 @@ void onCondPress(int x, int y) {
 }
 
 // ============================================================================
+// Radio audio and push to talk over jeSDR's web interface (boards with a codec)
+// ============================================================================
+#include "web_audio.h"
+
+// PTT pressed on the screen: jeSDR only takes a microphone in the voice modes, and the band
+// guard applies as for macros
+void pttDown() {
+  if (!webAudioUp()) { guardNotice("PTT: radio audio isn't connected"); return; }
+  const char* m = curMode();
+  static const char* NOT_VOICE[] = {"CW", "CWR", "FT8", "FT4", "FT2", "JTTY", "RTTY", "PSK31"};
+  for (const char* v : NOT_VOICE)
+    if (!strcasecmp(m, v)) { guardNotice("PTT: voice modes only"); return; }
+  char why[48];
+  if (!txAllowed(why, sizeof why)) { guardNotice(why); return; }
+  webAudioPtt(true);
+}
+
+void pttUp() { webAudioPtt(false); }
+
+// ============================================================================
 // Tuning knob: a rotary encoder (KY-040 or similar) on spare GPIOs
 // ============================================================================
 // Turn: tune by the current step (faster spins take bigger strides), or adjust the control
@@ -6260,6 +6322,7 @@ Target hitPanel(int x, int y) {
 }
 
 Target hitMain(int x, int y) {
+  if (L.ptt.w && inRect(x, y, L.ptt)) return T_PTT;
   if (L.clock.w ? inRect(x, y, L.clock) : (y >= L.subY && y < L.subY + L.subH && x >= L.W - 92)) return T_CLOCK;
   if (inRect(x, y, L.band)) return T_BAND;
   if (inRect(x, y, L.mode)) return T_MODE;
@@ -6308,6 +6371,7 @@ void onPanelPress(Target t, int x) {
 void onMainPress(Target t, int x, int y) {
   switch (t) {
     case T_CLOCK: showCond(); break;
+    case T_PTT:   pttDown(); break;
     case T_BAND: if (!locked) showBandSheet(); break;
     case T_MODE: if (!locked) showModeSheet(); break;
     case T_FREQ: {
@@ -6411,6 +6475,14 @@ void onSetupPress(int x, int y) {
       knobBegin();
       drawSetupRow(R_KNOB);
       break;
+    case R_AUDIO:
+      S.audio = !S.audio;
+      if (S.audio) webAudioBegin();
+      saveSettings();
+      applyRotation();                              // the PTT button comes or goes
+      showSetup();
+      break;
+    case R_VOL: S.vol = S.vol >= 10 ? 0 : S.vol + 1; drawSetupRow(R_VOL); break;
     case R_SOLAR: S.solar = !S.solar; if (S.solar) solarWant = true; dSub = true; drawSetupRow(R_SOLAR); break;
     case R_FW:
       if (!otaSupported() || otaState == OTA_CHECKING || otaState == OTA_RUNNING) break;
@@ -6538,6 +6610,7 @@ void handleTouch() {
       }
     }
   } else if (active && now - lastSeen > 60) {        // debounce the resistive panel
+    if (tgt == T_PTT) pttUp();                        // letting go of PTT un-keys
     active = false;
     tgt = T_NONE;
   }
@@ -6692,6 +6765,17 @@ void handleGetSettings() {
   j += ",\"knob\":";
   j += S.knob ? "true" : "false";
   j += ",\"kna\":" + String(S.knA) + ",\"knb\":" + String(S.knB) + ",\"kns\":" + String(S.knSw);
+  j += ",\"hasaudio\":";
+#if defined(HAL_AUDIO_TAB5)
+  j += "true";
+#else
+  j += "false";
+#endif
+  j += ",\"audio\":";
+  j += S.audio ? "true" : "false";
+  j += ",\"vol\":" + String(S.vol) + ",\"wpassset\":";
+  j += S.webPass.length() ? "true" : "false";
+  j += ",\"audiost\":\"" + jsonEsc(String(webAudioStatus())) + "\"";
   j += ",\"kndiv\":" + String(S.knDiv) + ",\"knrev\":";
   j += S.knRev ? "true" : "false";
   j += ",\"knmsg\":\"" + jsonEsc(String(knobMsg)) + "\"";
@@ -6776,6 +6860,14 @@ void handlePostSettings() {
     if (web.hasArg("kndiv")) S.knDiv = constrain((int)web.arg("kndiv").toInt(), 0, 2);
     if (web.hasArg("knrev")) S.knRev = web.arg("knrev") == "1";
     knobBegin();
+  }
+  if (web.hasArg("audio")) {
+    bool a = web.arg("audio") == "1";
+    if (web.hasArg("vol")) S.vol = constrain((int)web.arg("vol").toInt(), 0, 10);
+    if (web.hasArg("wpass") && web.arg("wpass").length()) S.webPass = web.arg("wpass");
+#if defined(HAL_AUDIO_TAB5)
+    if (a != S.audio) { S.audio = a; if (a) webAudioBegin(); themeDirty = true; relayoutDirty = true; }
+#endif
   }
   if (web.hasArg("solar"))  { bool o = web.arg("solar") == "1"; if (o && !S.solar) solarWant = true; S.solar = o; dSub = true; }
   if (web.hasArg("pota") || web.hasArg("cluster") || web.hasArg("chost")) {
@@ -7098,6 +7190,7 @@ void setup() {
   halBegin();                                       // panel, backlight and touch (display_hal.h)
   halSetBrightness(brightLevel());
   if (!maint) knobBegin();
+  if (!maint && !DEMO_MODE && S.audio) webAudioBegin();
   if (maint) {                                      // update mode: no screen buffers, no radio link
     halSetRotation(S.rot);
     computeLayout(S.rot);
@@ -7191,6 +7284,8 @@ void loop() {
   if (solarDirty && screen != SCR_COND) { solarDirty = false; if (screen == SCR_MAIN) dSub = true; }
   dimPoll();
   knobPoll();
+  if (webAudioPoll()) { if (screen == SCR_MAIN) dHeader = dSub = true; if (screen == SCR_SETUP) drawSetupRow(R_AUDIO); }
+  if (relayoutDirty) { relayoutDirty = false; applyRotation(); }
   if (themeDirty) { themeDirty = false; applyTheme(S.night); redrawCurrentScreen(); }
   if (otaDirty) { otaDirty = false; dSub = true; if (screen == SCR_SETUP) drawSetupRow(R_FW); }
   if (otaCheckReq && otaLowMem()) otaCheckLowMem();

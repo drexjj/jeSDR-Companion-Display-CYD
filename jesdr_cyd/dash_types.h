@@ -10,7 +10,8 @@ enum Target {
   T_TUNE_DN, T_FREQKEY, T_TUNE_UP, T_LOCK, T_SETUP,
   // adjust panel (order of the first four matters)
   T_P_DN, T_P_UP, T_P_TOGGLE, T_P_CLR, T_P_BAR, T_P_CLOSE, T_P_NONE,
-  T_CLOCK                         // the clock: opens Conditions
+  T_CLOCK,                        // the clock: opens Conditions
+  T_PTT                           // push to talk (boards with a microphone)
 };
 
 enum Screen    { SCR_MAIN, SCR_SETUP, SCR_WIFI, SCR_KEYS, SCR_BAND, SCR_MODE, SCR_FREQ, SCR_CAL, SCR_DECODES, SCR_MACROS, SCR_HEARD,
@@ -97,6 +98,7 @@ struct HeardRx {                 // a station that received us (PSK Reporter) or
 struct Layout {
   int16_t W, H;
   Rect band, mode, freq, clock;    // clock.w == 0: clock sits in the status line
+  Rect ptt;                        // w == 0: no PTT button
   int16_t subY, subH;
   int16_t mtrY, mtrH, barW, readX;
   int16_t scoY, scoH, specH;       // scope area; top specH rows = spectrum, rest = waterfall

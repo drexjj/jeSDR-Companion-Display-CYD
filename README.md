@@ -154,6 +154,15 @@ Notes on the new boards:
   GPIO 22 also drives the red LED, which goes dark while the knob uses it. The display refuses
   pins its screen or touch use. GPIO 34-39 have no pull-up, so an encoder on them needs its own
   (KY-040 modules have them on A and B). If one click moves several steps, lower "Steps per click".
+- **Radio audio and PTT (M5Stack Tab5)**: the Tab5 plays the radio's receive audio on its speaker
+  or headphone jack and transmits from its microphones, using jeSDR's web interface the same way the
+  browser's speaker button and "This device's mic" do. Turn it on in SETUP > Radio audio (or on the
+  web page, with the speaker volume). A **PTT** button appears beside MODE: hold it to talk, let go
+  to receive. It works in the voice modes only (jeSDR's rule), and the band guard and SWR guard
+  apply. Letting go, the display losing Wi-Fi, or the audio stopping for 1.5 s un-keys the radio.
+  The audio is 16 kHz, after the radio's noise reduction and EQ; WEBTXLVL on the radio sets the
+  microphone level. The display connects to `https://<radio>:8443` (UI_TLS_PORT), or to port 8080
+  when HTTPS is off. If WEBPASS is on, enter jeSDR's web password on the display's web page.
 - **Conditions**: tap the clock. A world map shows day, night and the grayline (worked out on the
   display from the time, no download), with the sun and your station. Beside it are the solar flux,
   sunspots, A and K indices, X-ray class and noise, and day and night ratings for four band groups,
@@ -371,6 +380,8 @@ also shows the display's IP address once it's connected.
 | 4 | Night theme | On / Off: red display for night use |
 | 4 | Solar data | On / Off: hamqsl.com conditions (tap the clock) |
 | 4 | Tuning knob | On / Off (pins on the web page) |
+| 4 | Radio audio | Tab5 only: On / Off, with the connection status |
+| 4 | Speaker volume | Tab5 only: 0-100% |
 | 5 | Firmware | Shows the version; tap to check for an update, tap twice to install one |
 | 5 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
 
