@@ -362,8 +362,9 @@
       <div class="hwc reveal">
         <span class="tag pop">Bigger screens</span>
         <h3>3.5" to 7" and the Tab5</h3>
-        <p>Room for a much taller waterfall. Big panels show the interface at twice the size, easy to read from the operating chair.</p>
-        <div class="spec">Elecrow CrowPanel <b>Advance</b> 7.0" (ESP32-S3, 800x480)<br>M5Stack Tab5 (ESP32-P4, 5" 1280x720)<br>Freenove ESP32-S3 2.8" / 3.5" · Sunton 3.2" / 3.5"</div>
+        <p>Room for a much taller waterfall. Big panels show the interface at twice the size, easy to read from the operating chair.
+          The M5Stack Tab5 also brings the radio's audio from jeSDR to its speaker or headphones, and has a PTT button for its microphones.</p>
+        <div class="spec">Elecrow CrowPanel <b>Advance</b> 7.0" (ESP32-S3, 800x480)<br>M5Stack Tab5 (ESP32-P4, 5" 1280x720): radio audio and PTT<br>Freenove ESP32-S3 2.8" / 3.5" · Sunton 3.2" / 3.5"</div>
         <ul class="buy">
           <li><a href="https://www.elecrow.com/crowpanel-advance-7-0-hmi-esp32-ai-display-800x480-artificial-intelligent-ips-touch-screen-support-meshtastic-and-arduino-lvgl-micropython.html" target="_blank" rel="noopener">Elecrow: CrowPanel Advance 7.0" <small>ESP32-S3 version</small></a></li>
           <li><a href="https://docs.m5stack.com/en/core/Tab5" target="_blank" rel="noopener">M5Stack Tab5 <small>maker's page</small></a></li>
@@ -498,7 +499,7 @@
     { env: "fnk0104b",    name: "Freenove ESP32-S3 Display 2.8\"", beta: 1, note: "FNK0104B (or LCDwiki ES3C28P), capacitive touch." },
     { env: "fnk0104n",    name: "Freenove ESP32-S3 Display 3.5\"", beta: 1, note: "FNK0104N (or LCDwiki ES3C35P), ST77922 panel, capacitive touch." },
     { env: "crowpanel7",  name: "Elecrow CrowPanel Advance 7.0\"", beta: 1, note: "ESP32-S3, 800x480. The Advance series only, not the plain HMI 7.0\"." },
-    { env: "tab5",        name: "M5Stack Tab5", beta: 1, note: "ESP32-P4, 5\" 1280x720. Updates its Wi-Fi radio once on the first connection if needed." },
+    { env: "tab5",        name: "M5Stack Tab5", beta: 1, note: "ESP32-P4, 5\" 1280x720. Plays jeSDR's receive audio on its speaker or headphone jack and transmits from its microphones with a PTT button (SETUP > Radio audio). Updates its Wi-Fi radio once on the first connection if needed." },
   ];
   const list = document.getElementById("boards");
   const installer = document.getElementById("installer");
