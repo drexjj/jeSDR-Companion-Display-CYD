@@ -163,6 +163,11 @@ Notes on the new boards:
   The audio is 16 kHz, after the radio's noise reduction and EQ; WEBTXLVL on the radio sets the
   microphone level. The display connects to `https://<radio>:8443` (UI_TLS_PORT), or to port 8080
   when HTTPS is off. If WEBPASS is on, enter jeSDR's web password on the display's web page.
+- **Supply voltage and current**: when the radio has the INA260 power monitor that jeSDR supports,
+  the status line shows its readings, e.g. `13.8V 2.1A`, updated every 2 seconds (from jeSDR's
+  `status` command on the console port). It turns amber below 12.2 V and red below 11.5 V; jeSDR's
+  own battery settings still decide when the radio warns or shuts down. Without an INA260 nothing
+  is shown.
 - **Conditions**: tap the clock. A world map shows day, night and the grayline (worked out on the
   display from the time, no download), with the sun and your station. Beside it are the solar flux,
   sunspots, A and K indices, X-ray class and noise, and day and night ratings for four band groups,

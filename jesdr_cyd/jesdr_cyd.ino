@@ -181,6 +181,8 @@ const uint8_t BRIGHT_PCT[] = {100, 75, 50, 25};
 const uint8_t DIM_MIN[] = {0, 1, 2, 5, 10, 30};
 extern volatile bool solarWant, solarDirty;
 extern uint32_t splitTxHz;
+extern volatile float supplyV, supplyA;
+extern volatile bool supplyOk, supplyDirty;
 bool webAudioUp();
 bool webAudioPlaying();
 bool webAudioKeyed();
@@ -1804,8 +1806,14 @@ void fetchMacros() {
 }
 
 // poll session: queued commands, then "?MODE" and "?IF"; false if the console didn't answer
+// Supply voltage and current from the radio's INA260 power monitor, when it has one: jeSDR's
+// "status" reply then has a line "supply 13.82 V  2.10 A (INA260)". Written by the console task.
+volatile float supplyV = 0, supplyA = 0;
+volatile bool supplyOk = false, supplyDirty = false;
+
 bool consolePoll(const char* text, char* modeLine, int ml, char* ifLine, int il) {
   modeLine[0] = ifLine[0] = 0;
+  bool gotSupply = false;
   WiFiClient c;
   if (!c.connect(conHost, CONSOLE_PORT, 800)) return false;
   c.setNoDelay(true);
@@ -1820,8 +1828,19 @@ bool consolePoll(const char* text, char* modeLine, int ml, char* ifLine, int il)
     l.trim();
     if (!strncasecmp(l.c_str(), "MODE ", 5)) { strncpy(modeLine, l.c_str(), ml - 1); modeLine[ml - 1] = 0; }
     else if (!strncasecmp(l.c_str(), "IF ", 3)) { strncpy(ifLine, l.c_str(), il - 1); ifLine[il - 1] = 0; }
+    else if (!strncasecmp(l.c_str(), "supply ", 7)) {
+      float v, a;
+      if (sscanf(l.c_str() + 7, "%f V %f A", &v, &a) == 2) {
+        if (!supplyOk || (int)(v * 10) != (int)(supplyV * 10) || (int)(a * 10) != (int)(supplyA * 10)) supplyDirty = true;
+        supplyV = v;
+        supplyA = a;
+        gotSupply = true;
+      }
+    }
   }
   c.stop();
+  // "status" comes before "?MODE": with the MODE line and no supply line, there's no INA260
+  if (modeLine[0] && gotSupply != supplyOk) { supplyOk = gotSupply; supplyDirty = true; }
   return modeLine[0] != 0;
 }
 
@@ -1850,7 +1869,7 @@ void consoleTask(void*) {
     int ifSet = conIfPending;
     conIfPending = -1;
     if (ifSet >= 0) o += snprintf(text + o, sizeof text - o, "IF %d\n", ifSet);
-    snprintf(text + o, sizeof text - o, "?MODE\n?IF\n");
+    snprintf(text + o, sizeof text - o, "status\n?MODE\n?IF\n");   // status: the INA260 supply line
     char line[64], ifl[32];
     if (consolePoll(text, line, sizeof line, ifl, sizeof ifl)) {
       if (ifl[0] && millis() - conIfAt > 2500) {  // "IF 60"
@@ -3205,6 +3224,11 @@ void drawSub() {
   }
   if (CTL[C_RIT].on) { snprintf(b, sizeof b, "RIT%+d", CTL[C_RIT].offset); x = drawBadge(x, y, b, C_AMBER, limit); }
   if (CTL[C_XIT].on) { snprintf(b, sizeof b, "XIT%+d", CTL[C_XIT].offset); x = drawBadge(x, y, b, C_AMBER, limit); }
+  if (supplyOk) {                                  // the radio's supply, from its INA260
+    float v = supplyV;
+    snprintf(b, sizeof b, "%.1fV %.1fA", v, (float)supplyA);
+    x = drawBadge(x, y, b, v < 11.5f ? C_RED : (v < 12.2f ? C_AMBER : C_DIM), limit);
+  }
   if (CTL[C_NR].on)    x = drawBadge(x, y, "NR", C_GREEN, limit);
   if (CTL[C_NB].on)    x = drawBadge(x, y, "NB", C_GREEN, limit);
   if (CTL[C_NOTCH].on) x = drawBadge(x, y, "ANF", C_GREEN, limit);
@@ -6765,6 +6789,9 @@ void handleGetSettings() {
   j += ",\"knob\":";
   j += S.knob ? "true" : "false";
   j += ",\"kna\":" + String(S.knA) + ",\"knb\":" + String(S.knB) + ",\"kns\":" + String(S.knSw);
+  j += ",\"supply\":";
+  if (supplyOk) { char sb[48]; snprintf(sb, sizeof sb, "{\"v\":%.2f,\"a\":%.2f}", (float)supplyV, (float)supplyA); j += sb; }
+  else j += "null";
   j += ",\"hasaudio\":";
 #if defined(HAL_AUDIO_TAB5)
   j += "true";
@@ -7203,7 +7230,7 @@ void setup() {
   for (int i = 0; i < NBANDS; i++) bandMem[i] = BANDS[i].def;
   for (int i = 0; i < HIST; i++) { hist[i] = DB_MIN; histTx[i] = false; }
   for (int i = 0; i < C_COUNT; i++) CTL[i].isFloat = CTL[i].maxV <= 1.0f;
-  if (DEMO_MODE) { demoControls(); strcpy(myCall, "N0CALL"); strcpy(myGrid, "EM15"); demoSpots(); demoHeard(); demoSolar(); }
+  if (DEMO_MODE) { demoControls(); strcpy(myCall, "N0CALL"); strcpy(myGrid, "EM15"); demoSpots(); demoHeard(); demoSolar(); supplyV = 13.8f; supplyA = 2.1f; supplyOk = true; }
   for (int i = 0; i < FFT_N; i++) win[i] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * i / (FFT_N - 1)));
 
   // escape hatch during the splash:
@@ -7284,6 +7311,7 @@ void loop() {
   if (solarDirty && screen != SCR_COND) { solarDirty = false; if (screen == SCR_MAIN) dSub = true; }
   dimPoll();
   knobPoll();
+  if (supplyDirty) { supplyDirty = false; if (screen == SCR_MAIN) dSub = true; }
   if (webAudioPoll()) { if (screen == SCR_MAIN) dHeader = dSub = true; if (screen == SCR_SETUP) drawSetupRow(R_AUDIO); }
   if (relayoutDirty) { relayoutDirty = false; applyRotation(); }
   if (themeDirty) { themeDirty = false; applyTheme(S.night); redrawCurrentScreen(); }
