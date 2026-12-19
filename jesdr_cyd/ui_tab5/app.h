@@ -19,15 +19,17 @@ const int BODY_Y = TOP_H + STAT_H + MTR_H, BODY_H = H - BODY_Y - BTN_H - TILE_H;
 uint32_t lastTouchAt = 0;                       // for dimming (ui_tab5/extras.h)
 uint32_t heardDrawnAt = 0;                      // the who-heard-me page (ui_tab5/maps.h)
 bool dimmedNow = false;
-enum UiPage { PG_MAIN, PG_SETUP, PG_WIFI, PG_KEYS, PG_BAND, PG_MODE, PG_DEC, PG_SPOTS, PG_MACROS, PG_MEM, PG_COND, PG_POWER, PG_HEARD };
+enum UiPage { PG_MAIN, PG_SETUP, PG_WIFI, PG_KEYS, PG_BAND, PG_MODE, PG_DEC, PG_SPOTS, PG_MACROS, PG_MEM, PG_COND, PG_POWER, PG_HEARD, PG_FREQ };
 UiPage page = PG_MAIN;
 
 struct Btn { int x, y, w, h; const char* cap; };
-const int BW = (W - 5 * 16) / 4;
+const int BW = (W - 7 * 16) / 6;
 Btn btnDn  = {16,                H - BTN_H + 12, BW, BTN_H - 24, "TUNE"};
-Btn btnStp = {16 + (BW + 16),     H - BTN_H + 12, BW, BTN_H - 24, "STEP"};
-Btn btnSpn = {16 + 2 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "SPAN"};
-Btn btnUp  = {16 + 3 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "TUNE"};
+Btn btnFrq = {16 + (BW + 16),     H - BTN_H + 12, BW, BTN_H - 24, "FREQ"};
+Btn btnUp  = {16 + 2 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "TUNE"};
+Btn btnStp = {16 + 3 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "STEP"};
+Btn btnSpn = {16 + 4 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "SPAN"};
+Btn btnLck = {16 + 5 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "VFO"};
 
 bool dirty = true;
 uint32_t shownFreq = 0;
@@ -43,7 +45,7 @@ void drawAll();
 void drawDecodesT5(); void drawSpotsT5(); void drawMacrosT5(); void drawMemT5(); void drawCondT5();
 bool screensPress(int x, int y);
 void onPowerPress(int x, int y); void drawPowerT5();
-void drawHeardT5(); void onHeardPress(int x, int y); struct R; void drawWorldMapT5(const R& m);
+void drawHeardT5(); void onHeardPress(int x, int y); void showFreqPad(); struct R; void drawWorldMapT5(const R& m);
 }  // namespace t5
 #include "scope.h"
 #include "controls.h"
@@ -117,6 +119,7 @@ void drawStatus() {
     x += tft.drawString("AUDIO", x, y + STAT_H / 2) + 30;
   }
   char b[48];
+  if (locked) { tft.setTextColor(AMBER, BG); x += tft.drawString("VFO LOCKED", x, y + STAT_H / 2) + 30; }
   snprintf(b, sizeof b, "STEP %s", stepShort(tuneStep).c_str());
   tft.setTextColor(ACCENT, BG);
   x += tft.drawString(b, x, y + STAT_H / 2) + 30;
@@ -175,6 +178,8 @@ void drawMeter() {
 void drawButtons() {
   tft.fillRect(0, H - BTN_H, W, BTN_H, BG);
   drawBtn(btnDn, "DOWN", pressed == &btnDn);
+  drawBtn(btnFrq, "123", pressed == &btnFrq);
+  drawBtn(btnLck, locked ? "LOCKED" : "LOCK", locked);
   drawBtn(btnStp, stepShort(tuneStep).c_str(), pressed == &btnStp);
   char sp[12];
   snprintf(sp, sizeof sp, "%lu kHz", (unsigned long)(SPANS[S.spanIdx] / 1000));
@@ -211,6 +216,8 @@ void onPress(int x, int y) {
   if (inBtn(btnDn, x, y)) pressed = &btnDn;
   else if (inBtn(btnStp, x, y)) pressed = &btnStp;
   else if (inBtn(btnSpn, x, y)) pressed = &btnSpn;
+  else if (inBtn(btnFrq, x, y)) { if (!locked) showFreqPad(); return; }
+  else if (inBtn(btnLck, x, y)) { locked = !locked; dSub = true; drawButtons(); drawTop(); return; }
   else if (inBtn(btnUp, x, y)) pressed = &btnUp;
   if (pressed == &btnDn) tuneBy(-1);
   else if (pressed == &btnUp) tuneBy(1);

@@ -369,6 +369,59 @@ void onCondPress(int x, int y) {
   if (hitRight(x, y) && S.solar) { solarWant = true; drawCondT5(); }
 }
 
+// ---------------- direct frequency entry (FREQ) ----------------
+String feT5;
+const char* FP_KEYS[16] = {"7", "8", "9", "Del", "4", "5", "6", "Clear", "1", "2", "3", "kHz", "0", ".", "", "MHz"};
+R fpKey(int i) { int w = 250, h = 112, x0 = (W - 4 * w - 3 * 16) / 2; return {x0 + (i % 4) * (w + 16), TITLE_H + 120 + (i / 4) * (h + 12), w, h}; }
+
+void drawFreqText() {
+  tft.fillRoundRect(16, TITLE_H + 12, W - 32, 96, 14, PANEL);
+  tft.drawRoundRect(16, TITLE_H + 12, W - 32, 96, 14, ACCENT);
+  tft.setFont(&fonts::FreeSansBold24pt7b);
+  tft.setTextSize(feT5.length() ? 1.5f : 1);
+  tft.setTextDatum(middle_center);
+  tft.setTextColor(feT5.length() ? TEXT : DIM, PANEL);
+  tft.drawString(feT5.length() ? (feT5 + "_").c_str() : "type a frequency, then MHz or kHz", W / 2, TITLE_H + 60);
+  tft.setTextSize(1);
+}
+void showFreqPad() {
+  page = PG_FREQ;
+  feT5 = "";
+  tft.startWrite();
+  tft.fillScreen(BG);
+  drawTitle("Frequency", nullptr);
+  drawFreqText();
+  for (int i = 0; i < 16; i++) {
+    if (!FP_KEYS[i][0]) continue;
+    R k = fpKey(i);
+    bool enter = !strcmp(FP_KEYS[i], "MHz") || !strcmp(FP_KEYS[i], "kHz");
+    bool digit = isdigit((unsigned char)FP_KEYS[i][0]) || FP_KEYS[i][0] == '.';
+    tft.fillRoundRect(k.x, k.y, k.w, k.h, 14, digit ? PANEL : EDGE);
+    tft.drawRoundRect(k.x, k.y, k.w, k.h, 14, enter ? GREEN : EDGE);
+    tft.setFont(digit ? &fonts::FreeSansBold24pt7b : &fonts::FreeSansBold18pt7b);
+    tft.setTextDatum(middle_center);
+    tft.setTextColor(enter ? GREEN : TEXT, digit ? PANEL : EDGE);
+    tft.drawString(FP_KEYS[i], k.x + k.w / 2, k.y + k.h / 2);
+  }
+  tft.endWrite();
+}
+void onFreqPadPress(int x, int y) {
+  if (hitBack(x, y)) { drawAll(); return; }
+  for (int i = 0; i < 16; i++) {
+    if (!FP_KEYS[i][0] || !inR(fpKey(i), x, y)) continue;
+    const char* k = FP_KEYS[i];
+    if (!strcmp(k, "Del")) { if (feT5.length()) feT5.remove(feT5.length() - 1); }
+    else if (!strcmp(k, "Clear")) feT5 = "";
+    else if (!strcmp(k, "MHz") || !strcmp(k, "kHz")) {
+      double hz = atof(feT5.c_str()) * (k[0] == 'M' ? 1e6 : 1e3);
+      if (hz >= 100000 && hz <= 60000000) { if (!locked) setFreq((uint32_t)(hz + 0.5)); drawAll(); return; }
+      feT5 = "";                                          // out of range: start again
+    } else if (feT5.length() < 10 && !(k[0] == '.' && feT5.indexOf(".") >= 0)) feT5 += k;
+    tft.startWrite(); drawFreqText(); tft.endWrite();
+    return;
+  }
+}
+
 bool screensPress(int x, int y) {
   switch (page) {
     case PG_DEC:    onDecPress(x, y); return true;
@@ -378,6 +431,7 @@ bool screensPress(int x, int y) {
     case PG_COND:   onCondPress(x, y); return true;
     case PG_POWER:  onPowerPress(x, y); return true;
     case PG_HEARD:  onHeardPress(x, y); return true;
+    case PG_FREQ:   onFreqPadPress(x, y); return true;
     default:        return false;
   }
 }

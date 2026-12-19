@@ -53,10 +53,14 @@ void layoutKeys() {
     for (int i = 0; i < n; i++) { keys[nKeys++] = {x, y, kw, KEY_H, (unsigned char)s[i]}; x += kw + KEY_GAP; }
     if (r == 3) keys[nKeys++] = {x, y, (int)(kw * 1.5), KEY_H, -2};
   }
-  int y = KB_Y + 4 * (KEY_H + KEY_GAP);
-  keys[nKeys++] = {16, y, 220, KEY_H, -3};
-  keys[nKeys++] = {252, y, W - 252 - 16 - 236 - 16, KEY_H, -4};
-  keys[nKeys++] = {W - 236 - 16 + 16, y, 220, KEY_H, -5};
+  int y = KB_Y + 4 * (KEY_H + KEY_GAP);          // #+=  space  .  -  OK
+  const int dotW = 120;
+  keys[nKeys++] = {16, y, 200, KEY_H, -3};
+  int spX = 16 + 200 + KEY_GAP, okX = W - 16 - 200, dotX = okX - KEY_GAP - 2 * dotW - KEY_GAP;
+  keys[nKeys++] = {spX, y, dotX - KEY_GAP - spX, KEY_H, -4};
+  keys[nKeys++] = {dotX, y, dotW, KEY_H, '.'};
+  keys[nKeys++] = {dotX + dotW + KEY_GAP, y, dotW, KEY_H, '-'};
+  keys[nKeys++] = {okX, y, 200, KEY_H, -5};
 }
 
 void drawKbText() {
