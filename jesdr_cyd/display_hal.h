@@ -23,7 +23,7 @@
   #include <XPT2046_Touchscreen.h>
 #endif
 #if HAL_KIND == HAL_TAB5
-  #include <lgfx_user/M5Tab5.hpp>
+  #include "tab5_lgfx.h"                 // LovyanGFX's Tab5 driver + the ST7121 panel
 #endif
 #if HAL_KIND == HAL_RGB
   #include <esp_lcd_panel_rgb.h>
@@ -175,7 +175,7 @@ volatile bool halReady = false;
 
 #if HAL_KIND == HAL_TAB5
 // ----- M5Stack Tab5: LovyanGFX's own Tab5 driver (both panel versions), used in landscape -----
-M5Tab5 lcd;
+JeTab5 lcd;
 static uint16_t* halLine = nullptr;      // two doubled rows
 
 bool halPanelBegin() {
@@ -189,6 +189,8 @@ bool halPanelBegin() {
   if (!ok) return false;
   lcd.setRotation(1);
   lcd.setBrightness(200);
+  Serial.printf("[lcd] Tab5 panel %s (touch firmware %d), %dx%d\n", lcd.panelName, lcd.touchFw,
+                (int)lcd.width(), (int)lcd.height());
   lcd.fillScreen(TFT_BLACK);
   halLine = (uint16_t*)heap_caps_malloc(HAL_LW * 2 * 2 * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   return halLine != nullptr;
@@ -207,14 +209,174 @@ void halPanelPush(const uint16_t* fb, int y0, int y1) {
   lcd.endWrite();
 }
 
+// Tab5 touch, for the ST7121/ST7123 controller (I2C 0x55). Two fixes from SteffenLav's
+// qmx-panadapter, which runs on the same hardware:
+//  - the bus runs at 100 kHz: the ST7121's touch chip does not answer reliably at 400 kHz;
+//  - the panel reports phantom presses on its last column (panel x 719, the long edge of the
+//    landscape screen) with a contact area of 1; real touches there have area 2 or more.
+//    Those reports are dropped.
+// Also: a failed read keeps the last state, a lift counts only after three empty reads in a
+// row, and a new touch only after two reads that agree. GT911 units (ILI9881C panel) use the
+// library read.
+static uint32_t tpErr = 0, tpReads = 0, tpEdge = 0;   // for the serial log
+static int tpArea = 0;                                  // contact area of the last point
+
+// -1 = I2C failure, 0 = no finger, 1 = finger at x,y (ST7121/ST7123 register map).
+// As ESPHome's st7123 driver: the reporting table is read in ONE transaction, from the
+// advanced-info register (0x0010) through the last touch point. That read is what clears INT
+// and lets the controller report the next frame; reading the parts separately (as LovyanGFX
+// does) leaves the controller holding a stale frame, then stalling.
+static uint8_t tpMaxT = 0;
+static uint32_t tpReadAt = 0;
+static bool stRd(uint16_t reg, uint8_t* d, size_t n) {
+  uint8_t w[2] = {(uint8_t)(reg >> 8), (uint8_t)reg};
+  return lgfx::i2c::transactionWriteRead(1, 0x55, w, 2, d, n, 100000).has_value();
+}
+static int stTouchRead(int& x, int& y) {
+  if (!tpMaxT) {
+    uint8_t m = 0;
+    if (!stRd(0x0009, &m, 1)) return -1;
+    tpMaxT = (m >= 1 && m <= 10) ? m : 10;
+  }
+  uint8_t d[4 + 10 * 7];
+  tpReadAt = millis();
+  if (!stRd(0x0010, d, 4 + tpMaxT * 7)) return -1;
+  if (!(d[0] & 0x08)) return 0;              // no coordinates in this frame
+  for (int i = 0; i < tpMaxT; i++) {
+    const uint8_t* r = d + 4 + i * 7;
+    if (!(r[0] & 0x80)) continue;            // slot not valid
+    int tx = ((r[0] & 0x3F) << 8) | r[1], ty = ((r[2] & 0x3F) << 8) | r[3], area = r[4];
+    if (tx > 719 || ty > 1279) return -1;
+    // Phantoms on the long edges: qmx-panadapter saw x 719 with area 1; this unit reports a
+    // large blob (area 17..32) in the middle of either long edge (x 0 or 719, y ~630) that
+    // can sit there for minutes. Real fingertips read area 2..16. So: nothing on the two
+    // outermost columns, and nothing palm-sized, counts.
+    if (tx <= 2 || tx >= 717 || area >= 24) { tpEdge++; continue; }
+    x = tx; y = ty; tpArea = area;
+    return 1;
+  }
+  return 0;
+}
+
+// INT (GPIO 23) is held high when idle and pulses low when a frame is ready (ESPHome, M5Stack's
+// BSP). A frame is read on that pulse; while a finger is down and INT goes quiet for 200 ms,
+// one read confirms it. Units whose INT never pulses fall back to polling.
+static volatile uint32_t tpIntN = 0, tpIntAt = 0;
+static volatile bool tpIntFlag = false;
+static void IRAM_ATTR tpIsr() { tpIntN++; tpIntAt = millis(); tpIntFlag = true; }
+static bool tpIntMode = false;
+
+static volatile bool tpForget = false;         // set by halTouchRecover(): drop the held state
+
 bool halTouchPanelRaw(int& x, int& y) {
-  lgfx::touch_point_t tp;
-  if (!lcd.getTouchRaw(&tp, 1)) return false;
-  x = tp.x; y = tp.y;
+  static int px = -1, py = -1, hx = 0, hy = 0, empties = 0;
+  static bool held = false;
+  if (tpForget) { tpForget = false; held = false; px = py = -1; empties = 0; tpIntFlag = false; }
+  {                                        // TEMP diagnostic: where a held touch sits
+    static uint32_t lastHeldLog = 0;
+    if (held && millis() - lastHeldLog > 2000) {
+      lastHeldLog = millis();
+      Serial.printf("[tp] held at x %d y %d area %d\n", hx, hy, tpArea);
+    }
+  }
+  int rx = 0, ry = 0, r;
+  bool st = strcmp(lcd.panelName, "ILI9881C") != 0;
+  if (st && tpIntMode && !tpIntFlag && digitalRead(23) == LOW && millis() - tpReadAt > 30)
+    tpIntFlag = true;                            // INT held low: a frame is waiting, read it
+  if (st && tpIntMode && tpIntN > 0) {             // interrupt-driven
+    if (!tpIntFlag) {
+      if (!held) return false;                     // nothing new, no finger
+      if (millis() - tpIntAt < 200) { x = hx; y = hy; return true; }
+    }
+    tpIntFlag = false;
+  }
+  if (!st) {
+    lgfx::touch_point_t tp;
+    r = lcd.getTouchRaw(&tp, 1) ? 1 : 0;
+    rx = tp.x; ry = tp.y; tpArea = tp.size;
+    if (r && (rx < 0 || rx > 719 || ry < 0 || ry > 1279)) r = -1;
+  } else {
+    r = stTouchRead(rx, ry);
+  }
+  tpReads++;
+  if (r < 0) tpErr++;
+  {                                        // TEMP diagnostic: state changes and error counts
+    static int lastR = -2, logs = 0;
+    static uint32_t lastSum = 0;
+    if (logs < 80 && r != lastR && r >= 0) {
+      logs++;
+      if (r) Serial.printf("[tp] %lu ms: down x %d y %d area %d\n", (unsigned long)millis(), rx, ry, tpArea);
+      else   Serial.printf("[tp] %lu ms: up\n", (unsigned long)millis());
+    }
+    if (r >= 0) lastR = r;
+    if (millis() - lastSum > 10000) {
+      lastSum = millis();
+      static uint32_t lastInt = 0;
+      Serial.printf("[tp] last 10 s: %lu reads, %lu failed, %lu edge phantoms dropped, %lu INT pulses\n",
+                    (unsigned long)tpReads, (unsigned long)tpErr, (unsigned long)tpEdge,
+                    (unsigned long)(tpIntN - lastInt));
+      lastInt = tpIntN;
+      tpErr = tpReads = tpEdge = 0;
+    }
+  }
+  if (r < 0) {                             // failed read: keep what we had
+    if (held) { x = hx; y = hy; }
+    return held;
+  }
+  if (r == 0) {
+    px = py = -1;
+    if (held && ++empties < 3) { x = hx; y = hy; return true; }
+    held = false; empties = 0;
+    return false;
+  }
+  empties = 0;
+  bool agree = px >= 0 && abs(rx - px) < 60 && abs(ry - py) < 60;
+  px = rx; py = ry;
+  if (!held && !agree) return false;       // first read of a new touch: wait for a second
+  held = true;
+  x = hx = rx; y = hy = ry;
   return true;
 }
 
-void halTouchPanelBegin() {}
+void halTouchPanelBegin() {
+  if (strcmp(lcd.panelName, "ILI9881C") == 0) return;   // GT911 units: as the library sets it
+  // reset the controller (IO expander 0x43, bit 5, active low) and wait until it has started
+  lgfx::i2c::bitOff(1, 0x43, 0x05, 0x20, 100000); delay(5);
+  lgfx::i2c::bitOn(1, 0x43, 0x05, 0x20, 100000);  delay(30);
+  for (int i = 0; i < 20; i++) {
+    uint8_t st = 0;
+    if (stRd(0x0001, &st, 1) && (st & 0x0F) != 0x1) {
+      Serial.printf("[tp] touch controller ready (status %02X)\n", st);
+      break;
+    }
+    delay(10);
+  }
+  tpMaxT = 0;
+  pinMode(23, INPUT_PULLUP);
+  attachInterrupt(23, tpIsr, FALLING);
+  { int x, y; stTouchRead(x, y); }               // clear anything pending
+  tpIntMode = true;
+  Serial.println("[tp] touch read on INT (GPIO 23)");
+}
+
+// A touch the chip keeps reporting long after any finger has gone: its no-touch reference
+// has drifted. Restarting the controller makes it measure a fresh one.
+void halTouchRecover() {
+  if (strcmp(lcd.panelName, "ILI9881C") == 0) return;
+  Serial.println("[tp] touch stuck down: restarting the touch controller");
+  detachInterrupt(23);
+  lgfx::i2c::bitOff(1, 0x43, 0x05, 0x20, 100000); delay(5);
+  lgfx::i2c::bitOn(1, 0x43, 0x05, 0x20, 100000);  delay(30);
+  for (int i = 0; i < 20; i++) {
+    uint8_t st = 0;
+    if (stRd(0x0001, &st, 1) && (st & 0x0F) != 0x1) break;
+    delay(10);
+  }
+  tpMaxT = 0;
+  { int x, y; stTouchRead(x, y); }
+  tpForget = true;
+  attachInterrupt(23, tpIsr, FALLING);
+}
 
 #elif HAL_KIND == HAL_RGB
 // ----- Elecrow CrowPanel Advance 7.0": 800x480 RGB565 panel through ESP-IDF's RGB driver -----
@@ -548,6 +710,7 @@ void halFlush() {
       runStart = -1;
     }
   }
+  if (!halHashValid) Serial.println("[lcd] first full frame sent to the panel");
   halHashValid = true;
 }
 
@@ -647,6 +810,10 @@ void halSetPanelOpts(bool invert, bool swapRB) {
   (void)invert; (void)swapRB;
 #endif
 }
+
+#if HAL_KIND != HAL_TAB5
+void halTouchRecover() {}
+#endif
 
 // Raw touch while pressed. Units: XPT2046 ADC counts, or the touch controller's pixels.
 bool halTouchRaw(int& x, int& y) {

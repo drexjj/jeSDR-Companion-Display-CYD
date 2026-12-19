@@ -322,9 +322,15 @@
   // landscape. The interface is laid out at 640x360 and shown at twice the size.
   #define BOARD_NAME      "M5Stack Tab5"
   #define HAL_KIND        HAL_TAB5
-  #define HAL_LW          640
-  #define HAL_LH          360
-  #define TOUCH_CAL_REQUIRED 1
+  #if defined(UI_TAB5)            // the Tab5's own screen code (ui_tab5/): full 1280x720
+    #define HAL_LW        1280
+    #define HAL_LH        720
+    #define TOUCH_CAL_REQUIRED 0
+  #else
+    #define HAL_LW        640
+    #define HAL_LH        360
+    #define TOUCH_CAL_REQUIRED 1
+  #endif
   #define HAL_AUDIO_TAB5  1         // ES8388 speaker + ES7210 microphones (web_audio.h)
 #endif
 

@@ -163,6 +163,15 @@ Notes on the new boards:
   The audio is 16 kHz, after the radio's noise reduction and EQ; WEBTXLVL on the radio sets the
   microphone level. The display connects to `https://<radio>:8443` (UI_TLS_PORT), or to port 8080
   when HTTPS is off. If WEBPASS is on, enter jeSDR's web password on the display's web page.
+  While radio audio is on, the **VOL** tile reads **SPKR** and sets the Tab5's own speaker volume
+  (the same setting as SETUP > Speaker volume) instead of jeSDR's.
+- **Battery (M5Stack Tab5)**: the status line shows the Tab5's battery (`BAT 78%`, `CHG` while
+  charging; amber below 30%, red below 15%). Tap it for the Power page: voltage and current, and
+  Power off / Restart buttons (power off works on battery; USB power keeps the Tab5 on). A Tab5
+  without a battery shows no badge. The method is SteffenLav's qmx-panadapter's.
+- **Wi-Fi that stops answering**: now and then the Wi-Fi radio takes a connect and then says
+  nothing at all. After 60 s of that the display connects again, up to 3 times; if the radio still
+  says nothing, the status line reads "WI-FI STUCK: RESTART". (Also from qmx-panadapter.)
 - **Supply voltage and current**: when the radio has the INA260 power monitor that jeSDR supports,
   the status line shows its readings, e.g. `13.8V 2.1A`, updated every 2 seconds (from jeSDR's
   `status` command on the console port). It turns amber below 12.2 V and red below 11.5 V; jeSDR's
@@ -486,11 +495,24 @@ git push origin v1.0.0
 | Serial monitor shows gibberish | Set it to 921600 baud (115200 on the AWOK, ESP32-S3 and Tab5 boards) |
 | Waterfall stutters | Weak Wi-Fi. A 48 kHz IQ stream is about 3 Mbit/s. Move the display closer to the access point |
 
+## Source layout
+The firmware is one build unit: `jesdr_cyd/main.cpp` includes its parts in order, and `protos.h`
+declares every function, so any part can call any other.
+- `core/`: everything that isn't the screen: the rigctld, TCI and console links, the CW decoder,
+  spots, PSK Reporter, WSJT-X UDP, macros, memories, settings, the web page, updates.
+- `ui/`: the screen for every board but the Tab5 (`display_hal.h` drives the panels and touch).
+- `ui_tab5/`: the M5Stack Tab5's own screen, at its full 1280x720, on M5Stack's M5Unified and
+  M5GFX libraries. It is being built up step by step in the `tab5-new` environment; until it does
+  everything, the `tab5` environment (the 640x360 layout shown at twice the size) is the Tab5 release.
+- `core/ui_api.h` lists the only things the core asks of a screen.
+
 ## Notes
 - The display transmits only from the macros screen and ANSWER in the FT8 list. There is no PTT or TUNE control.
 - The FT8 console verbs `cq`, `halt`, `hunt` and `text` are listed in jeSDR's command reference without their full syntax. If one of them does nothing, tell me what jeSDR's `help` prints for `ft8`.
 - If a control shows n/a, jeSDR didn't list it. The serial monitor prints the lists jeSDR reported at connect.
 - The waterfall centers on the receiver frequency that jeSDR reports over TCI (`dds`). If jeSDR
-  doesn't report it, the waterfall assumes the IQ is centered on the dial.
+  doesn't report it, the waterfall assumes the IQ is centered on the dial. After a tune its history
+  slides sideways by the change, following the dial that arrives in step with the IQ (TCI `vfo`),
+  so signals stay in place on the band. The serial monitor shows the IQ rate every 10 s.
 - The TCI link uses a small built-in WebSocket client. It runs on the ESP32's second core and
   handles the 16 KB IQ frames as a stream, so the touchscreen stays responsive.

@@ -1,0 +1,302 @@
+// Operator controls: logic (part of the firmware build unit: included by main.cpp, in order)
+#pragma once
+
+// ============================================================================
+// Operator controls: logic
+// ============================================================================
+bool isCwMode() { return !strncmp(curMode(), "CW", 2); }
+bool isDigMode() { const char* m = curMode(); return !strncmp(m, "DIG", 3) || isJeOnlyMode(m); }
+int modeFamily() { return isCwMode() ? 1 : (isDigMode() ? 2 : 0); }
+const Page* curPages() { return isCwMode() ? PAGES_CW : (isDigMode() ? PAGES_DIG : PAGES_STD); }
+
+int ft8Count = 0;                // decodes in the list (filled by the WSJT-X UDP listener)
+bool ft8Unseen = false;          // new decodes since the list was last opened
+bool scopeReset = false;
+bool iqPaused = false;                    // true while an update needs the memory and bandwidth
+void updateIqWanted() { iqWanted = (S.wf || cwOn) && !iqPaused; }
+int cwWpm() { return (int)lroundf(1200.0f / (cwDitBlocks * CW_BLOCK_MS)); }
+
+bool rigHas(const String& list, const char* name) {
+  if (!capsKnown) return true;                    // unknown: offer it, errors are harmless
+  String hay = " " + list + " ";
+  return hay.indexOf(String(" ") + name + " ") >= 0;
+}
+
+// With radio audio on, the Tab5's VOL tile drives its own speaker (S.vol, 0..10) instead of
+// jeSDR's AF level; the tile reads SPKR then.
+bool volIsSpeaker() {
+#if defined(HAL_AUDIO_TAB5)
+  return S.audio;
+#else
+  return false;
+#endif
+}
+uint32_t volSaveAt = 0;                         // speaker volume changed: save it shortly
+
+void speakerVolSync() {                         // once a second, and at start-up
+  Ctl& c = CTL[C_VOL];
+  bool sp = volIsSpeaker();
+  const char* lbl = sp ? "SPKR" : "VOL";
+  bool changed = strcmp(c.label, lbl) != 0;
+  c.label = lbl;
+  if (sp) {
+    if (panelCtl != C_VOL || millis() - panelTouched > 1500) {
+      float v = S.vol / 10.0f;
+      if (!c.known || c.value != v) { c.value = v; changed = true; }
+      c.known = true;
+      c.isFloat = true;
+    }
+  } else if (changed) {
+    c.known = false;                            // back to the radio: read its AF level again
+  }
+  if (changed) { dCtl = true; if (panelCtl == C_VOL) dPanel = true; }
+}
+
+bool ctlSupported(int id) {
+  const Ctl& c = CTL[id];
+  if (id == C_VOL && volIsSpeaker()) return true;
+  // in jeSDR's own data modes the filter belongs to the decoder; a Hamlib "M USB <width>"
+  // would also drop the radio out of FT8
+  if (c.kind == K_FILTER && isJeOnlyMode(curMode())) return false;
+  if (DEMO_MODE) return true;
+  switch (c.kind) {
+    case K_LEVEL: case K_AGC:      return rigHas(rigLevels, c.name);
+    case K_CONSOLE:                return consoleOk;
+    case K_FUNC:                   return rigHas(rigFuncs, c.name);
+    case K_TCIFUNC: case K_OFFSET: return tciUp;
+    default:                       return true;
+  }
+}
+
+const char* agcName(int v) {
+  switch (v) {
+    case 0: return "OFF"; case 1: return "SFAST"; case 2: return "FAST"; case 3: return "SLOW";
+    case 4: return "USER"; case 5: return "MED"; case 6: return "AUTO";
+  }
+  return "--";
+}
+
+String bwText(int pb) {
+  char b[12];
+  if (pb >= 1000) snprintf(b, sizeof b, "%.1fk", pb / 1000.0f);
+  else snprintf(b, sizeof b, "%d", pb);
+  return String(b);
+}
+
+String ctlValue(int id, bool longForm) {
+  const Ctl& c = CTL[id];
+  if (!ctlSupported(id)) return "n/a";
+  switch (c.kind) {
+    case K_LEVEL: case K_CONSOLE:
+      if (!c.known) return "--";
+      if (c.isFloat) return String((int)lroundf(c.value * 100)) + "%";
+      return String((int)lroundf(c.value)) + (longForm ? c.unit : "");
+    case K_FUNC: case K_TCIFUNC: case K_SPLIT:
+      if (!c.known) return "--";
+      return c.on ? "ON" : "OFF";
+    case K_AGC:
+      return c.known ? agcName((int)c.value) : "--";
+    case K_FILTER:
+      return bwText(rig.passband);
+    case K_LOCAL:
+      if (!cwOn) return "OFF";
+      return cwLocked ? String(cwWpm()) + (longForm ? " wpm" : "w") : String("ON");
+    case K_ACTION:
+      if (id == C_MACRO) return macroSetName(false);
+      if (id == C_ZERO) {
+        double hz = zeroBeatHz();
+        if (!cwOn) return "OFF";
+        if (!hz) return "--";
+        char b[16];
+        snprintf(b, sizeof b, "%+d", (int)lround(hz - (double)rig.freq));
+        return String(b);
+      }
+      if (id == C_HEARD) return heardN ? String(heardN) : String("MAP");
+      if (id == C_MEM) return "LIST";
+      if (id == C_SPOTS) return String(spotCount());
+      return ft8Count ? String(ft8Count) : String("--");
+    case K_OFFSET: {
+      if (!c.on && !longForm) return "OFF";
+      char b[16];
+      snprintf(b, sizeof b, "%+d%s", c.offset, longForm ? " Hz" : "");
+      return String(b);
+    }
+  }
+  return "";
+}
+
+bool ctlActive(int id) {
+  const Ctl& c = CTL[id];
+  if (c.kind == K_LOCAL)  return cwOn;
+  if (c.kind == K_ACTION) return (id == C_FT8 && ft8Unseen) || (id == C_ZERO && cwOn && cwLocked);
+  return (c.kind == K_FUNC || c.kind == K_TCIFUNC || c.kind == K_SPLIT || c.kind == K_OFFSET) && c.known && c.on;
+}
+
+void ctlSendLevel(int id) {
+  Ctl& c = CTL[id];
+  if (id == C_VOL && volIsSpeaker()) {            // the Tab5's speaker, not the radio
+    S.vol = constrain((int)lroundf(c.value * 10), 0, 10);
+    c.value = S.vol / 10.0f;
+    volSaveAt = millis();
+    return;
+  }
+  if (c.kind == K_CONSOLE) {                      // coalesced: the console task sends the latest value
+    conIfPending = (int)lroundf(c.value);
+    conIfAt = millis();
+    return;
+  }
+  char cmd[48];
+  if (c.isFloat) snprintf(cmd, sizeof cmd, "L %s %.2f", c.name, c.value);
+  else snprintf(cmd, sizeof cmd, "L %s %d", c.name, (int)lroundf(c.value));
+  rigSet(cmd);
+}
+
+void ctlSendOffset(int id) {
+  Ctl& c = CTL[id];
+  char cmd[48];
+  snprintf(cmd, sizeof cmd, "%s_offset:0,%d;", c.name, c.offset);
+  tciQueue(cmd);
+  snprintf(cmd, sizeof cmd, "%s_enable:0,%s;", c.name, c.on ? "true" : "false");
+  tciQueue(cmd);
+}
+
+void levelRange(const Ctl& c, float& mn, float& mx, float& step) {
+  if (&c == &CTL[C_VOL] && volIsSpeaker()) { mn = 0; mx = 1; step = 0.1f; return; }   // 10 % steps
+  if (c.isFloat) { mn = 0; mx = 1; step = 0.05f; }
+  else { mn = c.minV; mx = c.maxV; step = c.stepV; }
+}
+
+void ctlStep(int id, int dir) {
+  Ctl& c = CTL[id];
+  if (c.kind == K_LEVEL || c.kind == K_CONSOLE) {
+    float mn, mx, step;
+    levelRange(c, mn, mx, step);
+    c.value = constrain(c.value + dir * step, mn, mx);
+    c.known = true;
+    ctlSendLevel(id);
+  } else if (c.kind == K_OFFSET) {
+    c.offset = constrain(c.offset + dir * (int)c.stepV, (int)c.minV, (int)c.maxV);
+    c.on = c.known = true;
+    ctlSendOffset(id);
+  }
+  dCtl = dSub = dPanel = true;
+}
+
+void ctlSetFraction(int id, float t) {
+  Ctl& c = CTL[id];
+  t = constrain(t, 0.0f, 1.0f);
+  if (c.kind == K_LEVEL || c.kind == K_CONSOLE) {
+    float mn, mx, step;
+    levelRange(c, mn, mx, step);
+    if (c.isFloat) step = 0.01f;
+    c.value = constrain(roundf((mn + t * (mx - mn)) / step) * step, mn, mx);
+    c.known = true;
+    ctlSendLevel(id);
+  } else if (c.kind == K_OFFSET) {
+    c.offset = (int)(c.minV + t * (c.maxV - c.minV)) / 10 * 10;
+    c.on = c.known = true;
+    ctlSendOffset(id);
+  }
+  dCtl = dSub = dPanel = true;
+}
+
+void filterPresets(const int*& p, int& n) {
+  static const int SSB[] = {1800, 2100, 2400, 2700, 3000};
+  static const int CWP[] = {250, 500, 800, 1200, 2400};
+  static const int AMP[] = {4000, 6000, 9000};
+  static const int FMP[] = {10000, 15000};
+  if (isCwMode())                   { p = CWP; n = 5; }
+  else if (!strcmp(rig.mode, "AM")) { p = AMP; n = 3; }
+  else if (!strcmp(rig.mode, "FM")) { p = FMP; n = 2; }
+  else                              { p = SSB; n = 5; }
+}
+
+void openPanel(int id) {
+  panelCtl = id;
+  panelTouched = millis();
+  dCtl = dPanel = true;
+}
+
+void closePanel() {
+  if (panelCtl < 0) return;
+  panelCtl = -1;
+  dCtl = true;
+  scopeRepaint = true;
+}
+
+
+// read one control back from rigctld; marks the UI dirty only if something changed
+void ctlRead(int id) {
+  Ctl& c = CTL[id];
+  String r[2];
+  char cmd[40];
+  float oldV = c.value; bool oldOn = c.on, oldKnown = c.known;
+  switch (c.kind) {
+    case K_LEVEL: case K_AGC:
+      snprintf(cmd, sizeof cmd, "l %s", c.name);
+      if (rigQuery(cmd, r, 1) != RIG_OK) return;
+      if (c.kind == K_LEVEL) c.isFloat = r[0].indexOf(".") >= 0;
+      c.value = r[0].toFloat();
+      break;
+    case K_FUNC:
+      snprintf(cmd, sizeof cmd, "u %s", c.name);
+      if (rigQuery(cmd, r, 1) != RIG_OK) return;
+      c.on = r[0].toInt() != 0;
+      break;
+    case K_SPLIT:
+      if (rigQuery("s", r, 2) != RIG_OK) return;
+      c.on = r[0].toInt() != 0;
+      break;
+    default:
+      return;
+  }
+  c.known = true;
+  if (c.value != oldV || c.on != oldOn || !oldKnown) {
+    dCtl = dSub = true;
+    if (panelCtl == id) dPanel = true;
+  }
+}
+
+void discoverCaps() {
+  String r[1];
+  RigResult a = rigQuery("L ?", r, 1);
+  if (a == RIG_OK) rigLevels = r[0];
+  RigResult b = rigQuery("U ?", r, 1);
+  if (b == RIG_OK) rigFuncs = r[0];
+  if (a == RIG_TIMEOUT || b == RIG_TIMEOUT) return;          // try again next round
+  capsKnown = (a == RIG_OK && b == RIG_OK);
+  capsPending = false;
+  Serial.printf("rigctld levels: %s\nrigctld funcs: %s\n", rigLevels.c_str(), rigFuncs.c_str());
+  dCtl = true;
+}
+
+// round-robin: the visible page plus the controls shown as status badges
+void pollNextCtl() {
+  static uint8_t rr = 0;
+  int list[8], n = 0;
+  const Page& pg = curPages()[pageIdx];
+  for (int i = 0; i < 4; i++) if (pg.ids[i] >= 0) list[n++] = pg.ids[i];
+  const int extra[] = {C_NR, C_NB, C_AGC, C_SPLIT};
+  for (int e : extra) {
+    bool dup = false;
+    for (int k = 0; k < n; k++) if (list[k] == e) dup = true;
+    if (!dup) list[n++] = e;
+  }
+  for (int tries = 0; tries < n; tries++) {
+    int id = list[rr++ % n];
+    CtlKind k = CTL[id].kind;
+    if (k != K_LEVEL && k != K_FUNC && k != K_AGC && k != K_SPLIT) continue;
+    if (!ctlSupported(id)) continue;
+    if (id == C_VOL && volIsSpeaker()) continue;   // the speaker is ours, nothing to read
+    if (id == panelCtl && millis() - panelTouched < 1500) continue;   // don't fight the user
+    ctlRead(id);
+    return;
+  }
+}
+
+void demoControls() {
+  for (int i = 0; i < C_COUNT; i++) CTL[i].known = true;
+  CTL[C_VOL].value = 0.6f;  CTL[C_IFG].value = 60;  CTL[C_AGC].value = 5;
+  CTL[C_SQL].value = 0.0f;  CTL[C_DRIVE].value = 0.8f; CTL[C_MIC].value = 0.5f;
+  CTL[C_WPM].value = 20;    CTL[C_NR].on = true;
+}

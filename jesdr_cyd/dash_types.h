@@ -11,11 +11,12 @@ enum Target {
   // adjust panel (order of the first four matters)
   T_P_DN, T_P_UP, T_P_TOGGLE, T_P_CLR, T_P_BAR, T_P_CLOSE, T_P_NONE,
   T_CLOCK,                        // the clock: opens Conditions
-  T_PTT                           // push to talk (boards with a microphone)
+  T_PTT,                          // push to talk (boards with a microphone)
+  T_BATT                          // the Tab5's battery badge: opens Power
 };
 
 enum Screen    { SCR_MAIN, SCR_SETUP, SCR_WIFI, SCR_KEYS, SCR_BAND, SCR_MODE, SCR_FREQ, SCR_CAL, SCR_DECODES, SCR_MACROS, SCR_HEARD,
-                SCR_MEM, SCR_SPOTS, SCR_OTA, SCR_COND };
+                SCR_MEM, SCR_SPOTS, SCR_OTA, SCR_COND, SCR_POWER };
 enum KeyTarget { KT_PASS, KT_HOST, KT_SSID, KT_DXCALL, KT_RST, KT_MTEXT, KT_FTMACRO, KT_MEMNAME };
 
 // how an operator control talks to jeSDR
