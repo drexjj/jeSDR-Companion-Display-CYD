@@ -3593,9 +3593,10 @@ void startNetwork() {
   strncpy(conHost, S.host.c_str(), sizeof conHost - 1);
   conHost[sizeof conHost - 1] = 0;
   conRestart = true;
-  WiFi.disconnect();
-  delay(50);
+  // Wi-Fi on first, then drop an old connection: on the Tab5 the radio is a separate ESP32-C6,
+  // and calls made before its link is up fail ("ESP-Hosted link not yet up")
   WiFi.mode(WIFI_STA);
+  if (WiFi.isConnected()) { WiFi.disconnect(); delay(50); }
   WiFi.setAutoReconnect(true);
   if (wifiConfigured()) WiFi.begin(S.ssid.c_str(), S.pass.c_str());
   ntpStarted = false;
@@ -6593,6 +6594,8 @@ void handleTouch() {
   if (down) {
     lastSeen = now;
     lastActivity = now;
+    static int touchLogs = 0;                        // the first presses go to the serial log
+    if (!active && touchLogs < 12) { touchLogs++; Serial.printf("[touch] press at %d,%d (screen %d)\n", x, y, (int)screen); }
     if (!active && dimmed) {                         // the first touch only wakes the screen
       wakeScreen();
       active = true;
@@ -7236,6 +7239,7 @@ void setup() {
   // escape hatch during the splash:
   //   tap         -> landscape + open SETUP
   //   hold 3 s    -> touch calibration
+  Serial.printf("[boot] screen %dx%d, splash shown\n", (int)tft.width(), (int)tft.height());
   splash("tap: reset rotation   hold: calibrate");
   bool rescue = false, calibrate = false;
   uint32_t t0 = millis();
@@ -7255,7 +7259,9 @@ void setup() {
 
   if (!DEMO_MODE) {
     splash(wifiConfigured() ? ("Connecting to " + S.ssid).c_str() : "Wi-Fi not set up");
+    Serial.printf("[boot] starting Wi-Fi (%s)\n", wifiConfigured() ? "set up" : "not set up yet");
     startNetwork();
+    Serial.println("[boot] Wi-Fi started");
     xTaskCreatePinnedToCore(tciTask, "tci", 6144, nullptr, 1, &tciTaskH, 0);
     xTaskCreatePinnedToCore(consoleTask, "console", 4096, nullptr, 1, &conTaskH, 0);
     xTaskCreatePinnedToCore(spotTask, "spots", lowMem() ? 7168 : 12288, nullptr, 1, &spotTaskH, 0);
@@ -7266,6 +7272,7 @@ void setup() {
   // boards without a tested touch default ask for the four taps once
   if (TOUCH_CAL_REQUIRED && !S.calValid) calibrate = true;
 
+  Serial.printf("[boot] opening %s\n", calibrate ? "touch calibration" : (maintShowSetup || rescue || (!DEMO_MODE && !wifiConfigured())) ? "SETUP" : "the main screen");
   if (calibrate) startCalibration();
   else if (maintShowSetup) { setupPage = setupPos(R_FW) / SETUP_PER_PAGE; showSetup(); }
   else if (rescue || (!DEMO_MODE && !wifiConfigured())) showSetup();

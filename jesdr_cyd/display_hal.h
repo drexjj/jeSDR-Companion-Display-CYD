@@ -179,7 +179,14 @@ M5Tab5 lcd;
 static uint16_t* halLine = nullptr;      // two doubled rows
 
 bool halPanelBegin() {
-  if (!lcd.init()) return false;
+  // The panel sometimes doesn't answer the first time, e.g. straight after a USB flash
+  // reset, before its power has settled: try a few times.
+  bool ok = false;
+  for (int i = 0; i < 3 && !ok; i++) {
+    ok = lcd.init();
+    if (!ok) { Serial.printf("display: panel init attempt %d failed\n", i + 1); delay(250); }
+  }
+  if (!ok) return false;
   lcd.setRotation(1);
   lcd.setBrightness(200);
   lcd.fillScreen(TFT_BLACK);
@@ -188,6 +195,7 @@ bool halPanelBegin() {
 }
 
 void halPanelPush(const uint16_t* fb, int y0, int y1) {
+  if (!halLine) return;
   const int W2 = HAL_LW * 2;
   lcd.startWrite();
   for (int y = y0; y < y1; y++) {
@@ -583,9 +591,10 @@ bool halBegin() {
     canvas.createSprite(HAL_LW, HAL_LH);
   }
   canvas.fillScreen(TFT_BLACK);
-  if (!halPanelBegin()) Serial.println("display: panel init failed");
+  bool panelOk = halPanelBegin();
+  if (!panelOk) Serial.println("display: panel init failed; nothing will be shown (power-cycle the display)");
   halTouchPanelBegin();
-  halReady = true;
+  halReady = panelOk;                   // no flushing to a panel that didn't start
   xTaskCreatePinnedToCore(halFlushTask, "lcd", 4096, nullptr, 2, nullptr, 0);
 #endif
 #if defined(TOUCH_XPT_SEP)
