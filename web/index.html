@@ -121,6 +121,24 @@
   .legend b { display: block; }
   .legend span { color: var(--steel); font-size: 14.5px; }
 
+  /* tab5 */
+  .t5 { display: grid; grid-template-columns: 1.35fr .65fr; gap: 34px; align-items: start; margin-top: 30px; }
+  @media (max-width: 980px) { .t5 { grid-template-columns: 1fr; } }
+  .t5-view { background: #05080c; border: 10px solid #1b232d; border-radius: 22px; box-shadow: 0 0 0 1px var(--edge), 0 30px 80px rgba(0,0,0,.55); overflow: hidden; }
+  .t5-view img { display: block; width: 100%; height: auto; aspect-ratio: 16/9; }
+  .t5-cap { margin: 14px 2px 0; color: var(--steel); font-size: 15px; min-height: 46px; }
+  .t5-cap b { color: var(--text); }
+  .t5-thumbs { display: grid; grid-template-columns: repeat(5,1fr); gap: 8px; margin-top: 14px; }
+  .t5-thumbs button { padding: 0; border: 2px solid var(--edge); border-radius: 7px; background: none; cursor: pointer; overflow: hidden; transition: border-color .2s, transform .2s; }
+  .t5-thumbs button:hover { transform: translateY(-2px); border-color: var(--blue); }
+  .t5-thumbs button.on { border-color: var(--amber); }
+  .t5-thumbs img { display: block; width: 100%; height: auto; aspect-ratio: 16/9; }
+  .t5-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+  .t5-list li { background: linear-gradient(180deg,var(--panel),#10171f); border: 1px solid var(--edge); border-radius: 12px; padding: 14px 16px; }
+  .t5-list b { display: block; margin-bottom: 3px; }
+  .t5-list span { color: var(--steel); font-size: 14.5px; }
+  .t5-note { color: var(--dim); font-size: 13px; margin-top: 18px; }
+
   /* install */
   .install-card { background: linear-gradient(180deg,#121b26,#0f161f); border: 1px solid var(--edge); border-radius: 18px; padding: 30px; margin-top: 30px; box-shadow: 0 0 0 1px rgba(0,147,253,.08), 0 30px 80px rgba(0,0,0,.35); }
   .steps { display: grid; grid-template-columns: 1.2fr .8fr; gap: 30px; }
@@ -212,6 +230,7 @@
     <div class="links">
       <a href="#features">Features</a>
       <a href="#tour">Tour</a>
+      <a href="#tab5">Tab5</a>
       <a href="#hardware">Get the hardware</a>
       <a href="https://github.com/drexjj/jeSDR-Companion-Display-CYD">GitHub</a>
       <a href="#support">Support</a>
@@ -295,6 +314,30 @@
   </div>
 </section>
 
+<section id="tab5">
+  <div class="wrap">
+    <div class="kicker reveal">M5Stack Tab5</div>
+    <h2 class="reveal">The whole station, <span class="grad">on a 5-inch screen you can hear.</span></h2>
+    <p class="lead reveal">The Tab5 gets its own interface, built for its 1280x720 display on M5Stack's own libraries.
+      Big buttons, a full-width waterfall, jeSDR's audio on its speaker, and a battery that takes it anywhere in the shack.</p>
+    <div class="t5">
+      <div class="reveal">
+        <div class="t5-view"><img id="t5img" src="img/tab5-main.webp" alt="" width="1280" height="720"></div>
+        <p class="t5-cap" id="t5cap"></p>
+        <div class="t5-thumbs" id="t5thumbs"></div>
+      </div>
+      <ul class="t5-list reveal">
+        <li><b>Listen and talk</b><span>jeSDR's receive audio plays on the Tab5's speaker or headphone jack. Hold TALK to transmit from its microphones.</span></li>
+        <li><b>A waterfall worth looking at</b><span>Full width, with peak hold and the band plan. Tap a signal to tune, or drag sideways to tune by hand.</span></li>
+        <li><b>Set up on the screen</b><span>Pick Wi-Fi from a scan and type with a full keyboard that has a period key for addresses like sbitx.local. No calibration needed.</span></li>
+        <li><b>Everything from the small screens</b><span>FT8 decodes, spots, macros, 24 memories, conditions with the grey line, and the who-heard-me map.</span></li>
+        <li><b>Made for the shack</b><span>Battery gauge and power off, night theme, dimming, VFO lock, direct frequency entry, either landscape orientation, and updates over Wi-Fi.</span></li>
+      </ul>
+    </div>
+    <p class="t5-note reveal">The main and night screens are from a Tab5 on the air. The others are from the Tab5 firmware in demo mode, at its full 1280x720.</p>
+  </div>
+</section>
+
 <section id="install">
   <div class="wrap">
     <div class="kicker reveal">Install</div>
@@ -363,7 +406,7 @@
         <span class="tag pop">Bigger screens</span>
         <h3>3.5" to 7" and the Tab5</h3>
         <p>Room for a much taller waterfall. Big panels show the interface at twice the size, easy to read from the operating chair.
-          The M5Stack Tab5 also brings the radio's audio from jeSDR to its speaker or headphones, and has a PTT button for its microphones.</p>
+          The M5Stack Tab5 also brings the radio's audio from jeSDR to its speaker or headphones, and has a PTT button for its microphones. <a href="#tab5">See the Tab5 screens</a>.</p>
         <div class="spec">Elecrow CrowPanel <b>Advance</b> 7.0" (ESP32-S3, 800x480)<br>M5Stack Tab5 (ESP32-P4, 5" 1280x720): radio audio and PTT<br>Freenove ESP32-S3 2.8" / 3.5" · Sunton 3.2" / 3.5"</div>
         <ul class="buy">
           <li><a href="https://www.elecrow.com/crowpanel-advance-7-0-hmi-esp32-ai-display-800x480-artificial-intelligent-ips-touch-screen-support-meshtastic-and-arduino-lvgl-micropython.html" target="_blank" rel="noopener">Elecrow: CrowPanel Advance 7.0" <small>ESP32-S3 version</small></a></li>
@@ -564,6 +607,41 @@
     li.addEventListener("mouseenter", () => hi(i, true)); li.addEventListener("mouseleave", () => hi(i, false));
     legend.appendChild(li);
   });
+
+  // ---- Tab5 gallery ----
+  const T5 = [
+    ["main",    "Main screen", "Band, mode, SETUP and TALK on top, the frequency, the S-meter, a full-width spectrum and waterfall, the control tiles and the tuning row."],
+    ["dec",     "FT8 decodes", "Decodes as they arrive, with distance and bearing. Tap one, then ANSWER, or call CQ. HALT stops at once."],
+    ["panel",   "Speaker volume", "The VOL tile becomes SPKR and sets the Tab5's own speaker. Every level opens a big adjuster."],
+    ["spots",   "Spots on the band", "POTA, RBN and DX cluster spots for the band you are on. Tap one to tune to it."],
+    ["macros",  "Macros", "CW and digital macros, FT8 controls or the voice keyer, depending on the mode, with a big STOP."],
+    ["mem",     "Memories", "24 channels on two pages. RECALL, STORE and DELETE with one tap each."],
+    ["cond",    "Conditions", "Solar flux, sunspots, K and A, X-ray and noise, the band forecast for day and night, and the grey line."],
+    ["heard",   "Who heard me", "Stations that heard you in the last 30 minutes, from PSK Reporter, on a day-and-night world map."],
+    ["freqpad", "Direct frequency entry", "FREQ opens a keypad: type the frequency, then MHz or kHz."],
+    ["band",    "Band picker", "Every HF band from 80 to 10 meters, one tap away."],
+    ["setup",   "SETUP", "Wi-Fi, jeSDR's address, rotation, waterfall, spots, guards, brightness, night theme, audio, firmware and power, all on the screen."],
+    ["wifi",    "Wi-Fi from a scan", "Pick your network from the list, or type the name of a hidden one."],
+    ["hostkeys","Keyboard", "A full keyboard with period and dash keys, for passwords, addresses and call signs."],
+    ["night",   "Night theme", "All red, to keep your night vision while you operate."],
+    ["power",   "Power", "Battery level and voltage, power off and restart."],
+  ];
+  const t5img = document.getElementById("t5img"), t5cap = document.getElementById("t5cap"), t5th = document.getElementById("t5thumbs");
+  function t5show(i) {
+    const [f, t, d] = T5[i];
+    t5img.src = "img/tab5-" + f + ".webp"; t5img.alt = "Tab5 " + t + " screen";
+    t5cap.innerHTML = "<b></b> "; t5cap.querySelector("b").textContent = t + "."; t5cap.append(d);
+    [...t5th.children].forEach((b, j) => b.classList.toggle("on", j === i));
+  }
+  T5.forEach(([f, t], i) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.title = t; b.setAttribute("aria-label", t);
+    b.innerHTML = '<img loading="lazy" width="1280" height="720" alt="">';
+    b.querySelector("img").src = "img/tab5-" + f + ".webp";
+    b.addEventListener("click", () => t5show(i));
+    t5th.appendChild(b);
+  });
+  t5show(0);
 
   // ---- reveal on scroll ----
   const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }), { threshold: .12 });

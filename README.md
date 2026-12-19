@@ -381,7 +381,7 @@ moved it to another network, find its new address on its SETUP screen.
 Set `WEB_PASSWORD` in `config.h` to require a login (user `admin`). `SCREEN_WEB 0` turns the page off.
 
 ## SETUP screen
-SETUP has four pages (three on the 7" CrowPanel, the Tab5 and the Freenove 3.5", which have no color options; their rows move up). **More** moves to the next page and **Back** returns to the first, and the title bar
+SETUP has four pages (three on the 7" CrowPanel and the Freenove 3.5", which have no color options; their rows move up). The Tab5 has its own SETUP (see [M5Stack Tab5](#m5stack-tab5)). **More** moves to the next page and **Back** returns to the first, and the title bar
 also shows the display's IP address once it's connected.
 
 | Page | Row | What it does |
@@ -410,8 +410,6 @@ also shows the display's IP address once it's connected.
 | 4 | Night theme | On / Off: red display for night use |
 | 4 | Solar data | On / Off: hamqsl.com conditions (tap the clock) |
 | 4 | Tuning knob | On / Off (pins on the web page) |
-| 4 | Radio audio | Tab5 only: On / Off, with the connection status |
-| 4 | Speaker volume | Tab5 only: 0-100% |
 | 5 | Firmware | Shows the version; tap to check for an update, tap twice to install one |
 | 5 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
 
