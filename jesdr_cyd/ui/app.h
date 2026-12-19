@@ -75,26 +75,7 @@ void uiSetup(uint32_t maint) {
   else showMain();
 }
 
-#if HAL_KIND == HAL_TAB5
-// The Tab5's Wi-Fi is an ESP32-C6 running Espressif's ESP-Hosted firmware. If it is older
-// than what this build expects, fetch the matching radio firmware and restart once.
-void checkRadioUpdate() {
-  static bool done = false;
-  if (done || WiFi.status() != WL_CONNECTED) return;
-  done = true;
-  if (!hostedHasUpdate()) return;
-  splash("Updating the Wi-Fi radio, please wait");
-  Serial.printf("ESP-Hosted radio update from %s\n", hostedGetUpdateURL());
-  if (updateEspHostedSlave()) {
-    splash("Radio updated, restarting");
-    delay(1500);
-    ESP.restart();
-  }
-  showMain();
-}
-#else
 void checkRadioUpdate() {}
-#endif
 
 void uiLoop() {
   spriteLoanPoll();
@@ -181,8 +162,4 @@ void uiLoop() {
     redrawMain();
     lastWfMode = wm;
   }
-#if HAL_KIND == HAL_TAB5
-  delay(2);          // the loop used to spin flat out; a short rest cuts the heat (a warm panel
-                     // drifts the touch controller's reference) without slowing anything visible
-#endif
 }

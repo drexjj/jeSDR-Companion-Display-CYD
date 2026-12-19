@@ -319,18 +319,15 @@
 // ----------------------------------------------------------------------------------------
 #elif defined(BOARD_TAB5)
   // M5Stack Tab5 (ESP32-P4, Wi-Fi through its ESP32-C6): 720x1280 MIPI-DSI panel used in
-  // landscape. The interface is laid out at 640x360 and shown at twice the size.
+  // landscape at its full 1280x720, by its own screen code (ui_tab5/) on M5Unified and M5GFX.
   #define BOARD_NAME      "M5Stack Tab5"
   #define HAL_KIND        HAL_TAB5
-  #if defined(UI_TAB5)            // the Tab5's own screen code (ui_tab5/): full 1280x720
-    #define HAL_LW        1280
-    #define HAL_LH        720
-    #define TOUCH_CAL_REQUIRED 0
-  #else
-    #define HAL_LW        640
-    #define HAL_LH        360
-    #define TOUCH_CAL_REQUIRED 1
+  #ifndef UI_TAB5
+  #define UI_TAB5         1
   #endif
+  #define HAL_LW          1280
+  #define HAL_LH          720
+  #define TOUCH_CAL_REQUIRED 0
   #define HAL_AUDIO_TAB5  1         // ES8388 speaker + ES7210 microphones (web_audio.h)
 #endif
 

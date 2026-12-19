@@ -41,8 +41,24 @@ report how yours does):
 | M5Stack Tab5 (ESP32-P4) | 5" 1280x720 MIPI-DSI | capacitive | `tab5` | `BOARD_TAB5` |
 
 How the bigger screens are used: the 3.5" boards lay the interface out at their full 480x320 (a taller
-waterfall), the CrowPanel shows a 400x240 layout at twice the size, and the Tab5 a 640x360 layout at
-twice the size. Every board supports all four rotations.
+waterfall) and the CrowPanel shows a 400x240 layout at twice the size; these support all four
+rotations. The Tab5 has its own screen at the full 1280x720, in landscape either way up (see
+[M5Stack Tab5](#m5stack-tab5)).
+
+### M5Stack Tab5
+The Tab5 runs its own screen, built for its 5" display, on M5Stack's own libraries (M5Unified, M5GFX):
+- **Main screen:** BAND, MODE, SETUP and (with radio audio on) a hold-to-talk PTT button; the
+  frequency; a status line with the link, VFO lock, audio, supply, battery, address and clock (tap the
+  clock for Conditions); the S-meter; a full-width spectrum and waterfall (tap a signal to tune to it,
+  drag sideways to tune by the drag); the control tiles with PAGE; and TUNE DOWN, FREQ, TUNE UP,
+  STEP, SPAN and LOCK. FREQ opens a keypad: type the frequency, then MHz or kHz.
+- **SETUP** is on the screen: Wi-Fi (a network list and a keyboard), jeSDR's address, rotation
+  (landscape flipped by default, or landscape), the waterfall and spectrum settings, spots, guards,
+  brightness and dimming, night theme, solar data, radio audio and speaker volume, firmware updates,
+  power (battery, power off, restart) and reset. On a fresh install it opens by itself.
+- **Screens** behind the tiles: FT8/FT4 decodes (answer, CQ, HALT), spots on the band (tap to tune),
+  macros, memories, who heard me (world map) and conditions (with the grey line).
+- Touch needs no calibration.
 
 Notes on the new boards:
 - **First start:** they ask for the four-tap touch calibration once, because each controller's axes
@@ -454,7 +470,8 @@ Your settings stay unless you choose to erase the device.
 
 ### Arduino IDE
 1. Install the **esp32** boards package by Espressif, version **3.x** (3.3 or newer), plus the libraries
-   **LovyanGFX** (lovyan03) and **XPT2046_Touchscreen** (Paul Stoffregen).
+   **LovyanGFX** (lovyan03) and **XPT2046_Touchscreen** (Paul Stoffregen). For the M5Stack Tab5 install
+   **M5Unified** and **M5GFX** (M5Stack, 0.3.1 or newer) instead.
 2. Uncomment your board in `jesdr_cyd/config.h`.
 3. Choose the board type: "ESP32 Dev Module" (ESP32 boards; Partition Scheme "Minimal SPIFFS (1.9MB APP with OTA)"),
    "ESP32S3 Dev Module" with OPI PSRAM and 16 MB flash (Freenove S3, CrowPanel), or "M5Stack Tab5".
@@ -502,8 +519,7 @@ declares every function, so any part can call any other.
   spots, PSK Reporter, WSJT-X UDP, macros, memories, settings, the web page, updates.
 - `ui/`: the screen for every board but the Tab5 (`display_hal.h` drives the panels and touch).
 - `ui_tab5/`: the M5Stack Tab5's own screen, at its full 1280x720, on M5Stack's M5Unified and
-  M5GFX libraries. It is being built up step by step in the `tab5-new` environment; until it does
-  everything, the `tab5` environment (the 640x360 layout shown at twice the size) is the Tab5 release.
+  M5GFX libraries (the `tab5` environment).
 - `core/ui_api.h` lists the only things the core asks of a screen.
 
 ## Notes
