@@ -5,15 +5,7 @@
 // Who heard me: a world map of PSK Reporter receivers, plus RBN skimmers
 // ============================================================================
 const int HEARD_FOOT_H = 30;
-HeardRx heardSnap[HEARD_MAX];                 // one copy for drawing (the fetch runs on the other core)
 
-int heardCopy() {
-  portENTER_CRITICAL(&heardMux);
-  int n = heardN;
-  memcpy(heardSnap, heard, n * sizeof(HeardRx));
-  portEXIT_CRITICAL(&heardMux);
-  return n;
-}
 
 Rect heardMapRect() {
   int top = TITLE_H + 2, avail = L.H - top - HEARD_FOOT_H - 2;
@@ -30,12 +22,6 @@ void heardToXY(const Rect& m, double lat, double lon, int& x, int& y) {
 
 uint16_t snrColor(int snr) { return snr >= -5 ? C_GREEN : (snr >= -15 ? C_AMBER : C_RED); }
 
-double gcKm(double la1, double lo1, double la2, double lo2) {
-  const double d2r = M_PI / 180.0;
-  double p1 = la1 * d2r, p2 = la2 * d2r, dl = (lo2 - lo1) * d2r;
-  double a = sin((p2 - p1) / 2) * sin((p2 - p1) / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2);
-  return 2 * 6371.0 * atan2(sqrt(a), sqrt(1 - a));
-}
 
 void drawHeardMap() {
   Rect m = heardMapRect();

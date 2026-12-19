@@ -12,7 +12,11 @@
 #define WIFI_SSID         "your-wifi-ssid"
 #define WIFI_PASS         "your-wifi-password"
 #define RIG_HOST          "192.168.1.50"   // IP address of the sBitx running jeSDR
+#if defined(UI_TAB5)
+#define DEFAULT_ROTATION  3                // the Tab5's own screen: landscape flipped, unless changed in SETUP
+#else
 #define DEFAULT_ROTATION  1                // 1 landscape, 3 landscape flipped, 0 portrait, 2 portrait flipped
+#endif
 
 // ---- jeSDR network ports ----------------------------------------------------------
 #define RIG_PORT          4532     // Hamlib rigctld: frequency, mode, meters, control

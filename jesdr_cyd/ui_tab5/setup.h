@@ -1,0 +1,478 @@
+// M5Stack Tab5 screen: SETUP on the display itself (Wi-Fi network and password, jeSDR's address,
+// waterfall, brightness), a Wi-Fi network list and an on-screen keyboard. Everything else is on
+// the web page. (part of the firmware build unit: included by ui_tab5/app.h)
+#pragma once
+
+namespace t5 {
+void drawSetup(); void drawSetupRow(int r);
+const int TITLE_H = 90;
+
+void drawTitle(const char* title, const char* right) {
+  tft.fillRect(0, 0, W, TITLE_H, PANEL);
+  tft.drawFastHLine(0, TITLE_H - 1, W, EDGE);
+  Btn back = {16, 14, 200, TITLE_H - 28, ""};
+  tft.drawRoundRect(back.x, back.y, back.w, back.h, 12, ACCENT);
+  tft.setFont(&fonts::FreeSansBold18pt7b);
+  tft.setTextDatum(middle_center);
+  tft.setTextColor(ACCENT, PANEL);
+  tft.drawString("Back", back.x + back.w / 2, TITLE_H / 2);
+  if (right) {
+    tft.drawRoundRect(W - 216, 14, 200, TITLE_H - 28, 12, ACCENT);
+    tft.drawString(right, W - 116, TITLE_H / 2);
+  }
+  tft.setTextColor(TEXT, PANEL);
+  tft.drawString(title, W / 2, TITLE_H / 2);
+}
+bool hitBack(int x, int y) { return y < TITLE_H && x < 230; }
+bool hitRight(int x, int y) { return y < TITLE_H && x > W - 230; }
+
+// ---------------- keyboard ----------------
+enum KbFor { KB_PASS, KB_SSID, KB_HOST, KB_DXCALL, KB_RST, KB_FTM };
+KbFor kbFor = KB_PASS;
+String kbText, kbPrompt, kbSsid;
+int kbLayer = 0;                         // 0 lower, 1 upper, 2 symbols
+const int KB_Y = 250, KEY_H = 88, KEY_GAP = 8;
+const char* KB_ROWS[3][4] = {
+  {"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"},
+  {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"},
+  {"!@#$%^&*()", "-_=+[]{};:", "'\"/\\|<>,?", "~`.$"},
+};
+struct Key { int x, y, w, h; int code; };   // code: char, or -1 shift, -2 back, -3 layer, -4 space, -5 OK
+Key keys[60];
+int nKeys = 0;
+
+void layoutKeys() {
+  nKeys = 0;
+  const int kw = (W - 32 - 9 * KEY_GAP) / 10;
+  for (int r = 0; r < 4; r++) {
+    const char* s = KB_ROWS[kbLayer][r];
+    int n = strlen(s), extra = (r == 3) ? 2 : 0;
+    int rowW = (n + extra * 1.5) * (kw + KEY_GAP);
+    int x = (W - rowW) / 2, y = KB_Y + r * (KEY_H + KEY_GAP);
+    if (r == 3) { keys[nKeys++] = {x, y, (int)(kw * 1.5), KEY_H, -1}; x += (int)(kw * 1.5) + KEY_GAP; }
+    for (int i = 0; i < n; i++) { keys[nKeys++] = {x, y, kw, KEY_H, (unsigned char)s[i]}; x += kw + KEY_GAP; }
+    if (r == 3) keys[nKeys++] = {x, y, (int)(kw * 1.5), KEY_H, -2};
+  }
+  int y = KB_Y + 4 * (KEY_H + KEY_GAP);
+  keys[nKeys++] = {16, y, 220, KEY_H, -3};
+  keys[nKeys++] = {252, y, W - 252 - 16 - 236 - 16, KEY_H, -4};
+  keys[nKeys++] = {W - 236 - 16 + 16, y, 220, KEY_H, -5};
+}
+
+void drawKbText() {
+  tft.fillRoundRect(16, TITLE_H + 50, W - 32, 90, 12, PANEL);
+  tft.drawRoundRect(16, TITLE_H + 50, W - 32, 90, 12, ACCENT);
+  tft.setFont(&fonts::FreeSansBold24pt7b);
+  tft.setTextDatum(middle_left);
+  tft.setTextColor(TEXT, PANEL);
+  String t = kbText + "_";
+  while (t.length() > 1 && tft.textWidth(t.c_str()) > W - 80) t.remove(0, 1);
+  tft.drawString(t.c_str(), 40, TITLE_H + 95);
+}
+
+void drawKeys() {
+  layoutKeys();
+  tft.fillRect(0, KB_Y - 4, W, H - KB_Y + 4, BG);
+  for (int i = 0; i < nKeys; i++) {
+    const Key& k = keys[i];
+    bool special = k.code < 0;
+    tft.fillRoundRect(k.x, k.y, k.w, k.h, 10, special ? EDGE : PANEL);
+    tft.drawRoundRect(k.x, k.y, k.w, k.h, 10, k.code == -5 ? GREEN : EDGE);
+    char lbl[12];
+    switch (k.code) {
+      case -1: strcpy(lbl, kbLayer == 1 ? "SHIFT" : "Shift"); break;
+      case -2: strcpy(lbl, "Del"); break;
+      case -3: strcpy(lbl, kbLayer == 2 ? "abc" : "#+="); break;
+      case -4: strcpy(lbl, "space"); break;
+      case -5: strcpy(lbl, "OK"); break;
+      default: lbl[0] = (char)k.code; lbl[1] = 0;
+    }
+    tft.setFont(special ? &fonts::FreeSans18pt7b : &fonts::FreeSansBold18pt7b);
+    tft.setTextDatum(middle_center);
+    tft.setTextColor(k.code == -5 ? GREEN : TEXT, special ? EDGE : PANEL);
+    tft.drawString(lbl, k.x + k.w / 2, k.y + k.h / 2);
+  }
+}
+
+void showKeys(KbFor f, const String& prompt, const String& start) {
+  page = PG_KEYS;
+  kbFor = f; kbPrompt = prompt; kbText = start; kbLayer = 0;
+  tft.startWrite();
+  tft.fillScreen(BG);
+  drawTitle("Enter text", nullptr);
+  tft.setFont(&fonts::FreeSans18pt7b);
+  tft.setTextDatum(top_left);
+  tft.setTextColor(DIM, BG);
+  tft.drawString(prompt.c_str(), 24, TITLE_H + 10);
+  drawKbText();
+  drawKeys();
+  tft.endWrite();
+}
+
+void kbDone() {
+  switch (kbFor) {
+    case KB_SSID:
+      kbSsid = kbText;
+      showKeys(KB_PASS, "Password for " + kbSsid + " (leave empty for an open network)", "");
+      return;
+    case KB_PASS:
+      if (kbSsid.length()) S.ssid = kbSsid;
+      kbSsid = "";
+      S.pass = kbText;
+      saveSettings();
+      Serial.printf("[setup] Wi-Fi set to %s\n", S.ssid.c_str());
+      startNetwork();
+      break;
+    case KB_HOST:
+      if (kbText.length()) { S.host = kbText; saveSettings(); startNetwork(); }
+      break;
+    case KB_DXCALL: dxCall = kbText; dxCall.toUpperCase(); drawMacrosT5(); return;
+    case KB_RST:    if (kbText.length()) dxRst = kbText; drawMacrosT5(); return;
+    case KB_FTM:    S.ftm[ftEditIdx] = kbText; saveSettings(); drawMacrosT5(); return;
+  }
+  drawSetup();
+}
+
+void onKeysPress(int x, int y) {
+  if (hitBack(x, y)) {
+    kbSsid = "";
+    if (kbFor == KB_DXCALL || kbFor == KB_RST || kbFor == KB_FTM) drawMacrosT5(); else drawSetup();
+    return;
+  }
+  for (int i = 0; i < nKeys; i++) {
+    const Key& k = keys[i];
+    if (x < k.x || x >= k.x + k.w || y < k.y || y >= k.y + k.h) continue;
+    switch (k.code) {
+      case -1: kbLayer = kbLayer == 1 ? 0 : 1; tft.startWrite(); drawKeys(); tft.endWrite(); return;
+      case -3: kbLayer = kbLayer == 2 ? 0 : 2; tft.startWrite(); drawKeys(); tft.endWrite(); return;
+      case -2: if (kbText.length()) kbText.remove(kbText.length() - 1); break;
+      case -4: kbText += ' '; break;
+      case -5: kbDone(); return;
+      default:
+        kbText += (char)k.code;
+        if (kbLayer == 1) { kbLayer = 0; tft.startWrite(); drawKeys(); tft.endWrite(); }   // one capital
+    }
+    tft.startWrite(); drawKbText(); tft.endWrite();
+    return;
+  }
+}
+
+// ---------------- Wi-Fi list ----------------
+const int NET_MAX = 8;
+String netName[NET_MAX];
+int netRssi[NET_MAX], netCount = 0;
+bool netOpen[NET_MAX];
+const int NET_ROW_H = 62;
+
+void drawWifiList() {
+  tft.startWrite();
+  tft.fillScreen(BG);
+  drawTitle("Choose Wi-Fi", "Rescan");
+  for (int i = 0; i < netCount; i++) {
+    int y = TITLE_H + 12 + i * (NET_ROW_H + 6);
+    bool cur = netName[i] == S.ssid;
+    tft.fillRoundRect(16, y, W - 32, NET_ROW_H, 10, cur ? EDGE : PANEL);
+    tft.setFont(&fonts::FreeSansBold18pt7b);
+    tft.setTextDatum(middle_left);
+    tft.setTextColor(TEXT, cur ? EDGE : PANEL);
+    tft.drawString(netName[i].c_str(), 40, y + NET_ROW_H / 2);
+    int bars = netRssi[i] > -55 ? 4 : netRssi[i] > -65 ? 3 : netRssi[i] > -75 ? 2 : 1;
+    for (int b = 0; b < 4; b++)
+      tft.fillRect(W - 140 + b * 18, y + NET_ROW_H - 14 - b * 9, 12, 8 + b * 9, b < bars ? GREEN : EDGE);
+    tft.setFont(&fonts::FreeSans12pt7b);
+    tft.setTextDatum(middle_right);
+    tft.setTextColor(DIM, cur ? EDGE : PANEL);
+    tft.drawString(netOpen[i] ? "open" : "secured", W - 160, y + NET_ROW_H / 2);
+  }
+  int y = TITLE_H + 12 + netCount * (NET_ROW_H + 6);
+  tft.drawRoundRect(16, y, W - 32, NET_ROW_H, 10, ACCENT);
+  tft.setFont(&fonts::FreeSans18pt7b);
+  tft.setTextDatum(middle_center);
+  tft.setTextColor(ACCENT, BG);
+  tft.drawString(netCount ? "Other network (type its name)" : "No networks found: type a name", W / 2, y + NET_ROW_H / 2);
+  tft.endWrite();
+}
+
+void scanWifi() {
+  page = PG_WIFI;
+  tft.startWrite();
+  tft.fillScreen(BG);
+  drawTitle("Choose Wi-Fi", nullptr);
+  tft.setFont(&fonts::FreeSans24pt7b);
+  tft.setTextDatum(middle_center);
+  tft.setTextColor(DIM, BG);
+  tft.drawString("Scanning for networks...", W / 2, H / 2);
+  tft.endWrite();
+  int n = WiFi.scanNetworks();
+  if (n < 0) { WiFi.disconnect(); delay(100); n = WiFi.scanNetworks(); }
+  netCount = 0;
+  for (int i = 0; i < n && netCount < NET_MAX; i++) {
+    String s = WiFi.SSID(i);
+    if (!s.length()) continue;
+    bool dup = false;
+    for (int k = 0; k < netCount; k++) if (netName[k] == s) dup = true;
+    if (dup) continue;
+    netName[netCount] = s; netRssi[netCount] = WiFi.RSSI(i); netOpen[netCount] = WiFi.encryptionType(i) == 0;
+    netCount++;
+  }
+  WiFi.scanDelete();
+  for (int a = 0; a < netCount; a++)                       // strongest first
+    for (int b = a + 1; b < netCount; b++)
+      if (netRssi[b] > netRssi[a]) {
+        String t = netName[a]; netName[a] = netName[b]; netName[b] = t;
+        int r = netRssi[a]; netRssi[a] = netRssi[b]; netRssi[b] = r;
+        bool o = netOpen[a]; netOpen[a] = netOpen[b]; netOpen[b] = o;
+      }
+  if (WiFi.status() != WL_CONNECTED && wifiConfigured()) WiFi.begin(S.ssid.c_str(), S.pass.c_str());
+  drawWifiList();
+}
+
+void onWifiPress(int x, int y) {
+  if (hitBack(x, y)) { drawSetup(); return; }
+  if (hitRight(x, y)) { scanWifi(); return; }
+  int i = (y - TITLE_H - 12) / (NET_ROW_H + 6);
+  if (y < TITLE_H + 12 || i < 0 || i > netCount) return;
+  if (i == netCount) { showKeys(KB_SSID, "Network name (SSID)", ""); return; }
+  kbSsid = netName[i];
+  if (netOpen[i]) { kbText = ""; kbFor = KB_PASS; kbDone(); return; }
+  showKeys(KB_PASS, "Password for " + kbSsid, netName[i] == S.ssid ? S.pass : String(""));
+}
+
+// ---------------- SETUP: the CYD's settings, two columns of six, two pages ----------------
+enum Row { SR_WIFI, SR_HOST, SR_ROT, SR_WF, SR_SPAN, SR_IQINV, SR_PEAK, SR_WFBLK, SR_WFCON, SR_BPLAN,
+           SR_UNITS, SR_POTA, SR_CLUSTER, SR_SWRMAX, SR_BGUARD, SR_BRIGHT, SR_DIM, SR_NIGHT, SR_SOLAR,
+           SR_AUDIO, SR_VOL, SR_FW, SR_POWER, SR_RESET, SR_COUNT };
+const int SR_PER_COL = 6, SR_PER_PAGE = 12, SR_PAGES = (SR_COUNT + SR_PER_PAGE - 1) / SR_PER_PAGE;
+const int CELL_W = (W - 48) / 2, CELL_H = 88;
+int setupPg = 0;
+uint32_t resetArmed = 0, fwArmed = 0;
+
+R cellR(int i) {                          // i: row index on this page
+  int col = i / SR_PER_COL, row = i % SR_PER_COL;
+  return {16 + col * (CELL_W + 16), TITLE_H + 12 + row * (CELL_H + 8), CELL_W, CELL_H};
+}
+
+const char* rowName(int r) {
+  static const char* N[SR_COUNT] = {"Wi-Fi network", "jeSDR address", "Rotation", "Waterfall", "Span", "Flip IQ",
+    "Peak hold", "Waterfall black level", "Waterfall contrast", "Band plan", "Distance", "POTA spots",
+    "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data",
+    "Radio audio", "Speaker volume", "Firmware", "Power", "Reset settings"};
+  return N[r];
+}
+
+String rowValue(int r, uint16_t& col) {
+  col = TEXT;
+  switch (r) {
+    case SR_WIFI:
+      if (!wifiConfigured()) { col = AMBER; return "not set: tap to choose"; }
+      if (WiFi.status() == WL_CONNECTED) { col = GREEN; return S.ssid + "  " + WiFi.localIP().toString(); }
+      col = AMBER; return S.ssid + "  (connecting)";
+    case SR_HOST:   return S.host;
+    case SR_ROT:    return S.rot == 1 ? "Landscape" : "Landscape flipped";
+    case SR_WF:     return S.wf ? "On" : "Off";
+    case SR_SPAN:   return String(SPANS[S.spanIdx] / 1000) + " kHz";
+    case SR_IQINV:  return S.inv ? "On" : "Off";
+    case SR_PEAK:   return PEAK_S[S.peakIdx] ? String(PEAK_S[S.peakIdx]) + " s" : String("Off");
+    case SR_WFBLK:  return (WF_BLACK[S.wfBlk] > 0 ? "+" : "") + String(WF_BLACK[S.wfBlk]) + " dB";
+    case SR_WFCON:  return WF_CON_NAME[S.wfCon];
+    case SR_BPLAN:
+      if (S.bandPlan == 0) return "Off";
+      if (S.bandPlan == 1) return "Auto (Region " + String(regionFromGrid(myGrid)) + ")";
+      return "Region " + String(S.bandPlan - 1);
+    case SR_UNITS:  return S.miles ? "Miles" : "Kilometers";
+    case SR_POTA:   return S.pota ? "On" : "Off";
+    case SR_CLUSTER: return CLUSTER_NAME[S.cluster];
+    case SR_SWRMAX: {
+      if (!S.swrMax) return "Off";
+      char b[24];
+      snprintf(b, sizeof b, "Stop above %.1f", SWR_LIMIT[S.swrMax]);
+      return b;
+    }
+    case SR_BGUARD: return S.bandGuard ? "On" : "Off";
+    case SR_BRIGHT: return String(BRIGHT_PCT[S.bright]) + "%";
+    case SR_DIM:    return S.dim ? String(DIM_MIN[S.dim]) + " min without a touch" : String("Never");
+    case SR_NIGHT:  return S.night ? "On" : "Off";
+    case SR_SOLAR:  return S.solar ? "On" : "Off";
+    case SR_AUDIO:
+      if (!S.audio) return "Off";
+      col = webAudioPlaying() ? GREEN : AMBER;
+      return String("On  (") + webAudioStatus() + ")";
+    case SR_VOL:    return String(S.vol * 10) + "%";
+    case SR_FW:
+      if (otaState == OTA_AVAIL) { col = GREEN; return String("v") + otaRemote + (fwArmed && millis() - fwArmed < 5000 ? ": tap again" : ": tap to install"); }
+      col = DIM;
+      return String("v") + FW_VERSION + (otaMsg[0] ? String("  ") + otaMsg : String("  tap to check"));
+    case SR_POWER:  col = DIM; return "battery, power off, restart";
+    case SR_RESET:  col = RED; return resetArmed && millis() - resetArmed < 4000 ? "tap again to erase everything" : "tap twice";
+  }
+  return "";
+}
+
+void drawSetupCell(int r) {
+  int i = r - setupPg * SR_PER_PAGE;
+  if (i < 0 || i >= SR_PER_PAGE) return;
+  R c = cellR(i);
+  tft.fillRoundRect(c.x, c.y, c.w, c.h, 12, PANEL);
+  tft.drawRoundRect(c.x, c.y, c.w, c.h, 12, EDGE);
+  tft.setFont(&fonts::FreeSans12pt7b);
+  tft.setTextDatum(top_left);
+  tft.setTextColor(r == SR_RESET ? RED : DIM, PANEL);
+  tft.drawString(rowName(r), c.x + 18, c.y + 8);
+  uint16_t col;
+  String v = rowValue(r, col);
+  tft.setFont(&fonts::FreeSansBold18pt7b);
+  while (v.length() > 1 && tft.textWidth(v.c_str()) > c.w - 36) v.remove(v.length() - 1);
+  tft.setTextDatum(bottom_left);
+  tft.setTextColor(col, PANEL);
+  tft.drawString(v.c_str(), c.x + 18, c.y + c.h - 10);
+}
+void drawSetupRow(int r) { drawSetupCell(r); }
+
+void drawSetup() {
+  page = PG_SETUP;
+  tft.startWrite();
+  tft.fillScreen(BG);
+  char t[24];
+  snprintf(t, sizeof t, "SETUP %d/%d", setupPg + 1, SR_PAGES);
+  drawTitle(t, setupPg == SR_PAGES - 1 ? "First" : "More");
+  for (int r = setupPg * SR_PER_PAGE; r < min((int)SR_COUNT, (setupPg + 1) * SR_PER_PAGE); r++) drawSetupCell(r);
+  tft.setFont(&fonts::FreeSans12pt7b);
+  tft.setTextDatum(bottom_center);
+  tft.setTextColor(DIM, BG);
+  tft.drawString("Call sign, spot and cluster hosts, macros and settings backup are on the display's web page.", W / 2, H - 8);
+  tft.endWrite();
+}
+
+void onSetupPress(int x, int y) {
+  if (hitBack(x, y)) { saveSettings(); drawAll(); return; }
+  if (hitRight(x, y)) { setupPg = (setupPg + 1) % SR_PAGES; drawSetup(); return; }
+  for (int i = 0; i < SR_PER_PAGE; i++) {
+    if (!inR(cellR(i), x, y)) continue;
+    int r = setupPg * SR_PER_PAGE + i;
+    if (r >= SR_COUNT) return;
+    switch (r) {
+      case SR_WIFI:    scanWifi(); return;
+      case SR_HOST:    showKeys(KB_HOST, "jeSDR's address (IP or host name)", S.host); return;
+      case SR_ROT:
+        S.rot = S.rot == 1 ? 3 : 1;
+        M5.Display.setRotation(S.rot);
+        saveSettings();
+        drawSetup();
+        return;
+      case SR_WF:      S.wf = !S.wf; updateIqWanted(); break;
+      case SR_SPAN:    S.spanIdx = (S.spanIdx + 1) % NSPANS; break;
+      case SR_IQINV:   S.inv = !S.inv; break;
+      case SR_PEAK:    S.peakIdx = (S.peakIdx + 1) % 5; break;
+      case SR_WFBLK:   S.wfBlk = (S.wfBlk + 1) % 6; break;
+      case SR_WFCON:   S.wfCon = (S.wfCon + 1) % 4; break;
+      case SR_BPLAN:   S.bandPlan = (S.bandPlan + 1) % 5; break;
+      case SR_UNITS:   S.miles = !S.miles; break;
+      case SR_POTA:    S.pota = !S.pota; spotRestart = true; break;
+      case SR_CLUSTER:
+        S.cluster = (S.cluster + 1) % 5;
+        if (S.cluster == 4 && !S.clusterHost.length()) S.cluster = 0;   // Custom needs a host (web page)
+        spotRestart = true;
+        break;
+      case SR_SWRMAX:  S.swrMax = (S.swrMax + 1) % 4; break;
+      case SR_BGUARD:  S.bandGuard = !S.bandGuard; break;
+      case SR_BRIGHT:  S.bright = (S.bright + 1) % 4; M5.Display.setBrightness(brightLevel()); break;
+      case SR_DIM:     S.dim = (S.dim + 1) % (int)(sizeof DIM_MIN / sizeof DIM_MIN[0]); lastTouchAt = millis(); break;
+      case SR_NIGHT:   S.night = !S.night; applyNightT5(S.night); saveSettings(); drawSetup(); return;
+      case SR_SOLAR:   S.solar = !S.solar; if (S.solar) solarWant = true; break;
+      case SR_AUDIO:   S.audio = !S.audio; if (S.audio) webAudioBegin(); break;
+      case SR_VOL:     S.vol = S.vol >= 10 ? 0 : S.vol + 1; break;
+      case SR_FW:
+        if (otaState == OTA_CHECKING || otaState == OTA_RUNNING) break;
+        if (otaState == OTA_AVAIL) {
+          if (fwArmed && millis() - fwArmed < 5000) { fwArmed = 0; otaInstallReq = true; }
+          else fwArmed = millis();
+        } else if (WiFi.status() == WL_CONNECTED) { otaCheckReq = true; otaSetState(OTA_CHECKING, "checking..."); }
+        break;
+      case SR_POWER:   drawPowerT5(); return;
+      case SR_RESET:
+        if (resetArmed && millis() - resetArmed < 4000) resetAllSettings();
+        resetArmed = millis();
+        break;
+    }
+    saveSettings();
+    tft.startWrite(); drawSetupCell(r); tft.endWrite();
+    return;
+  }
+}
+
+void setupPoll() {                         // once a second while SETUP shows
+  static int last = -1;
+  if (page != PG_SETUP) return;
+  tft.startWrite();
+  if ((int)WiFi.status() != last) { last = (int)WiFi.status(); drawSetupCell(SR_WIFI); }
+  if (S.audio) drawSetupCell(SR_AUDIO);
+  if (resetArmed && millis() - resetArmed > 4000 && millis() - resetArmed < 5200) drawSetupCell(SR_RESET);
+  if (fwArmed && millis() - fwArmed > 5000 && millis() - fwArmed < 6200) drawSetupCell(SR_FW);
+  tft.endWrite();
+}
+
+// ---------------- band and mode sheets ----------------
+const int SH_COLS_B = 4, SH_COLS_M = 5, SH_H = 110, SH_GAP = 14;
+R sheetCell(int i, int cols) {
+  int w = (W - 32 - (cols - 1) * SH_GAP) / cols;
+  return {16 + (i % cols) * (w + SH_GAP), TITLE_H + 24 + (i / cols) * (SH_H + SH_GAP), w, SH_H};
+}
+void drawSheetCell(const R& r, const char* big, const char* small, bool cur) {
+  tft.fillRoundRect(r.x, r.y, r.w, r.h, 14, cur ? ACCENT : PANEL);
+  tft.drawRoundRect(r.x, r.y, r.w, r.h, 14, cur ? ACCENT : EDGE);
+  tft.setFont(&fonts::FreeSansBold24pt7b);
+  tft.setTextDatum(middle_center);
+  tft.setTextColor(cur ? BG : TEXT, cur ? ACCENT : PANEL);
+  tft.drawString(big, r.x + r.w / 2, r.y + (small ? r.h / 2 - 12 : r.h / 2));
+  if (small) {
+    tft.setFont(&fonts::FreeSans12pt7b);
+    tft.setTextColor(cur ? BG : DIM, cur ? ACCENT : PANEL);
+    tft.drawString(small, r.x + r.w / 2, r.y + r.h - 22);
+  }
+}
+void showBandSheet() {
+  page = PG_BAND;
+  tft.startWrite();
+  tft.fillScreen(BG);
+  drawTitle("Band", nullptr);
+  int cur = bandIndex(rig.freq);
+  for (int i = 0; i < NBANDS; i++) {
+    char f[16];
+    snprintf(f, sizeof f, "%.3f", bandMem[i] / 1e6);
+    drawSheetCell(sheetCell(i, SH_COLS_B), BANDS[i].name, f, i == cur);
+  }
+  tft.endWrite();
+}
+void showModeSheet() {
+  page = PG_MODE;
+  tft.startWrite();
+  tft.fillScreen(BG);
+  drawTitle("Mode", nullptr);
+  const char* cur = curMode();
+  for (int i = 0; i < NMODES; i++) drawSheetCell(sheetCell(i, SH_COLS_M), modeLabel(MODES[i]), nullptr, !strcmp(cur, MODES[i]));
+  tft.endWrite();
+}
+void onSheetPress(int x, int y) {
+  if (hitBack(x, y)) { drawAll(); return; }
+  bool band = page == PG_BAND;
+  int n = band ? NBANDS : NMODES, cols = band ? SH_COLS_B : SH_COLS_M;
+  for (int i = 0; i < n; i++) {
+    if (!inR(sheetCell(i, cols), x, y)) continue;
+    if (band) { if (!locked) setFreq(bandMem[i]); }
+    else setMode(MODES[i]);
+    drawAll();
+    return;
+  }
+}
+
+// a tap anywhere while a full-screen page shows
+bool setupPress(int x, int y) {
+  switch (page) {
+    case PG_BAND: case PG_MODE: onSheetPress(x, y); return true;
+    case PG_SETUP: onSetupPress(x, y); return true;
+    case PG_WIFI:  onWifiPress(x, y); return true;
+    case PG_KEYS:  onKeysPress(x, y); return true;
+    default:       return screensPress(x, y);
+  }
+}
+}  // namespace t5

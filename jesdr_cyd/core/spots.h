@@ -673,3 +673,49 @@ void demoHeard() {
   heardAt = millis();
   setHeardStatus("demo data");
 }
+
+// ---- maps: the sun, distances, and a copy of who heard us (shared by every screen) ----
+HeardRx heardSnap[HEARD_MAX];                 // one copy for drawing (the fetch runs on the other core)
+
+// ============================================================================
+// Sun position and the world map with day and night (the grayline)
+// ============================================================================
+// Subsolar point now, from the Astronomical Almanac's low-precision formulas (good to
+// better than a degree, plenty for a map).
+bool sunPos(double& lat, double& lon) {
+  time_t now = time(nullptr);
+  if (now < 1700000000) return false;            // no clock yet
+  const double R = M_PI / 180.0;
+  double d = (now - 946728000.0) / 86400.0;      // days since 2000-01-01 12:00 UTC
+  double g = fmod(357.529 + 0.98560028 * d, 360.0) * R;
+  double q = fmod(280.459 + 0.98564736 * d, 360.0);
+  double lam = (q + 1.915 * sin(g) + 0.020 * sin(2 * g)) * R;
+  double e = (23.439 - 0.00000036 * d) * R;
+  double ra = atan2(cos(e) * sin(lam), cos(lam)) / R;
+  double gmst = fmod(280.46061837 + 360.98564736629 * d, 360.0);
+  lat = asin(sin(e) * sin(lam)) / R;
+  lon = fmod(ra - gmst + 540.0, 360.0) - 180.0;
+  if (lon < -180) lon += 360;
+  return true;
+}
+
+// sine of the sun's elevation at a place (> 0 day, below -0.105 = more than 6 degrees down)
+double sunSinElev(double lat, double lon, double slat, double slon) {
+  const double R = M_PI / 180.0;
+  return sin(lat * R) * sin(slat * R) + cos(lat * R) * cos(slat * R) * cos((lon - slon) * R);
+}
+
+double gcKm(double la1, double lo1, double la2, double lo2) {
+  const double d2r = M_PI / 180.0;
+  double p1 = la1 * d2r, p2 = la2 * d2r, dl = (lo2 - lo1) * d2r;
+  double a = sin((p2 - p1) / 2) * sin((p2 - p1) / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2);
+  return 2 * 6371.0 * atan2(sqrt(a), sqrt(1 - a));
+}
+
+int heardCopy() {
+  portENTER_CRITICAL(&heardMux);
+  int n = heardN;
+  memcpy(heardSnap, heard, n * sizeof(HeardRx));
+  portEXIT_CRITICAL(&heardMux);
+  return n;
+}

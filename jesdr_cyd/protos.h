@@ -360,3 +360,5 @@ void coreLoop();
 bool uiRigPollAllowed();
 void uiSetup(uint32_t maint);
 void uiLoop();
+void ctlToggle(int id);
+int macroRun(int i);
