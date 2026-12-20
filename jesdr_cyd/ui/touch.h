@@ -116,7 +116,7 @@ void onMainPress(Target t, int x, int y) {
         setFreq((f + 5) / 10 * 10);
       }
       break;
-    case T_CTL:     ctlTap(curPages()[pageIdx].ids[hitIdx]); break;
+    case T_CTL:     ctlTap(pageCtl(curPages()[pageIdx], hitIdx)); break;
     case T_PAGE:    closePanel(); pageIdx = (pageIdx + 1) % NPAGES; dCtl = true; break;
     case T_TUNE_DN: tune(-1); break;
     case T_TUNE_UP: tune(+1); break;
@@ -205,7 +205,7 @@ void onSetupPress(int x, int y) {
       applyRotation();                              // the PTT button comes or goes
       showSetup();
       break;
-    case R_VOL: S.vol = S.vol >= 10 ? 0 : S.vol + 1; drawSetupRow(R_VOL); break;
+    case R_VOL: S.vol = S.vol >= 100 ? 0 : (S.vol + 10) / 10 * 10; drawSetupRow(R_VOL); break;
     case R_SOLAR: S.solar = !S.solar; if (S.solar) solarWant = true; dSub = true; drawSetupRow(R_SOLAR); break;
     case R_FW:
       if (!otaSupported() || otaState == OTA_CHECKING || otaState == OTA_RUNNING) break;

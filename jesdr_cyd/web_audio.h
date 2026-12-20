@@ -109,7 +109,7 @@ bool i2sBegin() {
 void playerTask(void*) {
   static int16_t out[FRAME * 2], in[FRAME * 2];
   for (;;) {
-    float g = S.vol / 10.0f * 4.0f;          // 100% = x4, as M5Unified drives this speaker
+    float g = spkGain;                       // set by spkApply(): 100 % = x4, 50 % = x1, 10 % = x0.04
     uint32_t w = wr, r = rd;
     if (!primed && w - r >= TARGET) primed = true;
     if (w - r > TARGET + RATE * 4 / 10) r = w - TARGET;   // more than 0.4 s behind: catch up
@@ -302,7 +302,7 @@ void netTask(void*) {
   static uint8_t buf[2048];
   uint32_t retryAt = 0, pingAt = 0;
   for (;;) {
-    bool want = S.audio && WiFi.status() == WL_CONNECTED && tciHost[0];
+    bool want = S.audio && !audioHold && WiFi.status() == WL_CONNECTED && tciHost[0];
     if (!want) {
       if (up) { if (keyed) sendText("rx"); c->stop(); up = false; keyed = false; stateDirty = true; }
       if (!S.audio) setStatus("off");

@@ -212,9 +212,23 @@ void consoleTask(void*) {
       int k = 0;
       while (*v && *v != ' ' && k < 9) m[k++] = toupper(*v++);
       m[k] = 0;
+      if (k && modeWant[0]) {                     // the mode just picked: did it hold?
+        if (!strcmp(m, modeWant) && millis() - modeWantAt > 6000) modeWant[0] = 0;
+        else if (strcmp(m, modeWant)) {
+          if (millis() - modeWantAt < 10000 && modeRetries < 3) {
+            modeRetries++;
+            char cmd[24];
+            snprintf(cmd, sizeof cmd, "mode %s", modeWant);
+            consoleQueue(cmd);
+            Serial.printf("[mode] jeSDR went to %s, asking for %s again\n", m, modeWant);
+            interval = 600;                       // check again soon
+            strncpy(m, modeWant, sizeof m - 1);   // keep showing the chosen mode meanwhile
+          } else modeWant[0] = 0;
+        }
+      }
       if (k && strcmp(m, jmode)) { strncpy(jmode, m, sizeof jmode - 1); jmodeChanged = true; }
       if (!consoleOk) { consoleOk = true; jmodeChanged = true; }
-      interval = 2000;
+      if (!modeWant[0] || interval != 600) interval = 2000;
       if (AUTO_WSJTX_FEED && !feedTried) registerFeed();
     } else {
       if (consoleOk) { consoleOk = false; jmodeChanged = true; }

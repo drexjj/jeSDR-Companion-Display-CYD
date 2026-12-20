@@ -393,7 +393,7 @@ void drawCtlRow() {
   const Page& pg = curPages()[pageIdx];
   int y = L.ctlY, h = L.ctlH, cy = y + h / 2 + 4;
   for (int i = 0; i < 4; i++) {
-    int id = pg.ids[i];
+    int id = pageCtl(pg, i);
     int x = 2 + i * (L.tileW + 2);
     if (id < 0) {
       tft.fillRoundRect(x, y, L.tileW, h, 5, C_BG);

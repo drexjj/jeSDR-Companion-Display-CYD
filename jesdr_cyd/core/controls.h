@@ -8,6 +8,14 @@ bool isCwMode() { return !strncmp(curMode(), "CW", 2); }
 bool isDigMode() { const char* m = curMode(); return !strncmp(m, "DIG", 3) || isJeOnlyMode(m); }
 int modeFamily() { return isCwMode() ? 1 : (isDigMode() ? 2 : 0); }
 const Page* curPages() { return isCwMode() ? PAGES_CW : (isDigMode() ? PAGES_DIG : PAGES_STD); }
+bool isFtxMode() { const char* m = curMode(); return !strcmp(m, "FT8") || !strcmp(m, "FT4") || !strcmp(m, "FT2"); }
+// The control in tile i of a page. The FT8 decodes tile is only there in FT8, FT4 and FT2: in
+// the other data modes AGC takes its place on the RX page, elsewhere its tile is left empty.
+int pageCtl(const Page& pg, int i) {
+  int id = pg.ids[i];
+  if (id == C_FT8 && !isFtxMode()) return &pg == &PAGES_DIG[0] ? C_AGC : -1;
+  return id;
+}
 
 int ft8Count = 0;                // decodes in the list (filled by the WSJT-X UDP listener)
 bool ft8Unseen = false;          // new decodes since the list was last opened
@@ -22,7 +30,7 @@ bool rigHas(const String& list, const char* name) {
   return hay.indexOf(String(" ") + name + " ") >= 0;
 }
 
-// With radio audio on, the Tab5's VOL tile drives its own speaker (S.vol, 0..10) instead of
+// With radio audio on, the Tab5's VOL tile drives its own speaker (spkVol(), 0..100 %) instead of
 // jeSDR's AF level; the tile reads SPKR then.
 bool volIsSpeaker() {
 #if defined(HAL_AUDIO_TAB5)
@@ -31,9 +39,17 @@ bool volIsSpeaker() {
   return false;
 #endif
 }
+// The speaker has one volume for the voice and CW modes and one for the data modes, which
+// are often much louder; switching mode switches between them. Percent, in 5 % steps.
+uint8_t& spkVol() { return isDigMode() ? S.volDig : S.vol; }
+void spkApply() {                               // a squared curve: fine control at the quiet end
+  float p = spkVol() / 100.0f;
+  spkGain = 4.0f * p * p;
+}
 uint32_t volSaveAt = 0;                         // speaker volume changed: save it shortly
 
 void speakerVolSync() {                         // once a second, and at start-up
+  spkApply();
   Ctl& c = CTL[C_VOL];
   bool sp = volIsSpeaker();
   const char* lbl = sp ? "SPKR" : "VOL";
@@ -41,7 +57,7 @@ void speakerVolSync() {                         // once a second, and at start-u
   c.label = lbl;
   if (sp) {
     if (panelCtl != C_VOL || millis() - panelTouched > 1500) {
-      float v = S.vol / 10.0f;
+      float v = spkVol() / 100.0f;
       if (!c.known || c.value != v) { c.value = v; changed = true; }
       c.known = true;
       c.isFloat = true;
@@ -135,8 +151,9 @@ bool ctlActive(int id) {
 void ctlSendLevel(int id) {
   Ctl& c = CTL[id];
   if (id == C_VOL && volIsSpeaker()) {            // the Tab5's speaker, not the radio
-    S.vol = constrain((int)lroundf(c.value * 10), 0, 10);
-    c.value = S.vol / 10.0f;
+    spkVol() = constrain((int)lroundf(c.value * 20) * 5, 0, 100);
+    c.value = spkVol() / 100.0f;
+    spkApply();
     volSaveAt = millis();
     return;
   }
@@ -161,7 +178,7 @@ void ctlSendOffset(int id) {
 }
 
 void levelRange(const Ctl& c, float& mn, float& mx, float& step) {
-  if (&c == &CTL[C_VOL] && volIsSpeaker()) { mn = 0; mx = 1; step = 0.1f; return; }   // 10 % steps
+  if (&c == &CTL[C_VOL] && volIsSpeaker()) { mn = 0; mx = 1; step = 0.05f; return; }   // 5 % steps
   if (c.isFloat) { mn = 0; mx = 1; step = 0.05f; }
   else { mn = c.minV; mx = c.maxV; step = c.stepV; }
 }
@@ -275,7 +292,7 @@ void pollNextCtl() {
   static uint8_t rr = 0;
   int list[8], n = 0;
   const Page& pg = curPages()[pageIdx];
-  for (int i = 0; i < 4; i++) if (pg.ids[i] >= 0) list[n++] = pg.ids[i];
+  for (int i = 0; i < 4; i++) if (pageCtl(pg, i) >= 0) list[n++] = pageCtl(pg, i);
   const int extra[] = {C_NR, C_NB, C_AGC, C_SPLIT};
   for (int e : extra) {
     bool dup = false;

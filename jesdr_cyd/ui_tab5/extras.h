@@ -78,6 +78,8 @@ void otaProgress(int pct, const char* line) {
 }
 }  // namespace t5
 
+namespace t5 { int otaLastPct = -1; }
+
 void otaInstall() {
   using namespace t5;
   if (otaState != OTA_AVAIL) return;
@@ -91,24 +93,39 @@ void otaInstall() {
   tft.setTextDatum(middle_center);
   tft.setTextColor(DIM, BG);
   tft.drawString(t, W / 2, TITLE_H + 60);
-  otaProgress(0, "downloading");
+  otaProgress(0, "pausing the waterfall and audio");
   tlsTryLock(15000);                            // let a spot request that's under way finish
-  WiFiClientSecure c;
-  c.setInsecure();
-  c.setTimeout(20);
+  // The Tab5's Wi-Fi goes through the ESP32-C6 link, which the IQ stream and the audio stream
+  // can fill on their own: stop both so the download has the link to itself
+  audioHold = true;
+  iqPaused = true;
+  updateIqWanted();
+  for (int i = 0; i < 30 && webAudioUp(); i++) delay(50);
+  delay(600);                                   // let the IQ stream wind down
   httpUpdate.rebootOnUpdate(false);
   httpUpdate.onProgress([](int cur, int total) {
-    static int last = -1;
     int pct = total > 0 ? (int)((int64_t)cur * 100 / total) : 0;
-    if (pct != last) { last = pct; char b[24]; snprintf(b, sizeof b, "installing %d%%", pct); t5::otaProgress(pct, b); }
+    if (pct != t5::otaLastPct) { t5::otaLastPct = pct; char b[24]; snprintf(b, sizeof b, "installing %d%%", pct); t5::otaProgress(pct, b); }
   });
   String url = String(OTA_BASE) + "jesdr-cyd-" + PIOENV + "-ota.bin";
-  t_httpUpdate_return r = httpUpdate.update(c, url);
-  if (r == HTTP_UPDATE_OK) { otaProgress(100, "done, restarting"); delay(1500); ESP.restart(); }
-  snprintf(t, sizeof t, "failed: %s", httpUpdate.getLastErrorString().c_str());
+  for (int attempt = 1; attempt <= 3; attempt++) {
+    otaLastPct = -1;
+    otaProgress(0, attempt == 1 ? "downloading" : "trying again");
+    WiFiClientSecure c;
+    c.setInsecure();
+    c.setTimeout(20);
+    t_httpUpdate_return r = httpUpdate.update(c, url);
+    if (r == HTTP_UPDATE_OK) { otaProgress(100, "done, restarting"); delay(1500); ESP.restart(); }
+    snprintf(t, sizeof t, "failed: %s", httpUpdate.getLastErrorString().c_str());
+    Serial.printf("[ota] attempt %d %s\n", attempt, t);
+    if (attempt < 3) delay(2000);
+  }
   otaSetState(OTA_FAIL, t);
   otaProgress(0, t);
   delay(3000);
+  iqPaused = false;
+  updateIqWanted();
+  audioHold = false;
   tlsUnlock();
   screen = SCR_MAIN;
   drawSetup();

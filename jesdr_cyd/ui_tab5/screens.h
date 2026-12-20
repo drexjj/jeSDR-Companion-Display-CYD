@@ -35,7 +35,7 @@ void drawDecodesT5() {
   tft.fillScreen(BG);
   char t[40];
   snprintf(t, sizeof t, "%s decodes (%d)", wsjtMode[0] ? wsjtMode : "FT8", ft8Count);
-  drawTitle(t, "Clear");
+  drawTitleSpk(t, "Clear");
   tft.setFont(&fonts::FreeMonoBold18pt7b);
   tft.setTextDatum(middle_left);
   int n = min(ft8Count, DEC_ROWS);
@@ -75,6 +75,7 @@ void drawDecodesT5() {
 }
 
 void onDecPress(int x, int y) {
+  if (hitSpk(x, y)) return;
   if (hitBack(x, y)) { decPick = -1; decMsg[0] = 0; drawAll(); return; }
   if (hitRight(x, y)) { ft8Clear(); decPick = -1; drawDecodesT5(); return; }
   if (y >= BOT_Y) {
@@ -180,7 +181,7 @@ void drawMacrosT5() {
   tft.startWrite();
   tft.fillScreen(BG);
   bool ft = macroSet() == MS_FT;
-  drawTitle(macroSetName(true).c_str(), ft ? (ftEdit ? "Done" : "Edit") : nullptr);
+  drawTitleSpk(macroSetName(true).c_str(), ft ? (ftEdit ? "Done" : "Edit") : nullptr);
   if (macroHasDx()) {                                  // {CALL} and {RST}
     R c = dxCallR(), r = dxRstR();
     tft.setFont(&fonts::FreeSansBold18pt7b);
@@ -222,6 +223,7 @@ void drawMacrosT5() {
 }
 
 void onMacrosPress(int x, int y) {
+  if (hitSpk(x, y)) return;
   if (hitBack(x, y)) { ftEdit = false; drawAll(); return; }
   if (hitRight(x, y) && macroSet() == MS_FT) { ftEdit = !ftEdit; drawMacrosT5(); return; }
   if (inR(botBtn(0, 1), x, y)) { macroStop(); drawMacrosT5(); return; }

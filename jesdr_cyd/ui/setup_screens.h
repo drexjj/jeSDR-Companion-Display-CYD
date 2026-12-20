@@ -100,7 +100,7 @@ String setupValue(int r) {
     case R_SOLAR:  return S.solar ? "On" : "Off";
     case R_KNOB:   return knobRowText();
     case R_AUDIO:  return S.audio ? String(webAudioStatus()) : String("Off");
-    case R_VOL:    return String(S.vol * 10) + "%";
+    case R_VOL:    return String(S.vol) + "%";
     case R_FW:     return otaRowText();
     case R_RESET: return (resetArmedAt && millis() - resetArmedAt < 4000) ? "Tap again" : "";
   }

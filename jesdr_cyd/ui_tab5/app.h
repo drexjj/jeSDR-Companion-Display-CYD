@@ -27,7 +27,8 @@ const int BW = (W - 7 * 16) / 6;
 Btn btnDn  = {16,                H - BTN_H + 12, BW, BTN_H - 24, "TUNE"};
 Btn btnFrq = {16 + (BW + 16),     H - BTN_H + 12, BW, BTN_H - 24, "FREQ"};
 Btn btnUp  = {16 + 2 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "TUNE"};
-Btn btnStp = {16 + 3 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "STEP"};
+Btn btnCnd = {16 + 3 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "CONDITIONS"};
+int shownSfi = -2;                        // what the CONDITIONS button shows
 Btn btnSpn = {16 + 4 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "SPAN"};
 Btn btnLck = {16 + 5 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "VFO"};
 
@@ -53,6 +54,186 @@ void drawHeardT5(); void onHeardPress(int x, int y); void showFreqPad(); struct 
 #include "screens.h"
 #include "extras.h"
 #include "maps.h"
+#ifdef ESP_PLATFORM
+#include "usb_knob.h"                         // a USB volume knob on the USB-A port
+#endif
+
+namespace t5 {
+void drawFreq();
+void drawButtons();
+// The USB knob, like the CYD's tuning knob. Turn: on the main screen, the control whose panel is
+// open (tap SPKR for the speaker), otherwise tune by the tuning step, faster spins taking bigger
+// strides; on the FT8 decodes and macros pages, the speaker. Press: the next tuning step. Hold
+// (a knob that reports how long it is held): VFO LOCK.
+// turning the knob or the mouse wheel by st clicks
+void knobTurn(int st) {
+  if (!st) return;
+  if (page == PG_DEC || page == PG_MACROS) {      // the speaker, shown in the title bar
+    for (int i = 0; i < abs(st) && i < 20; i++) ctlStep(C_VOL, st > 0 ? 1 : -1);
+    drawSpkTitle();
+    return;
+  }
+  if (page != PG_MAIN) return;
+  static uint32_t lastAt = 0;
+  if (millis() - lastAt < 60 && abs(st) >= 2) st *= 4;   // a fast spin covers more ground
+  lastAt = millis();
+  if (panelCtl >= 0) {
+    for (int i = 0; i < abs(st) && i < 20; i++) ctlStep(panelCtl, st > 0 ? 1 : -1);
+    panelTouched = millis();
+    dPanel = true;
+  } else if (!locked && rig.freq) {               // tune, snapping to the step first (like TUNE)
+    int64_t f = rig.freq, s = tuneStep, n = st;
+    int64_t base = (f / s) * s;
+    if (f != base) { f = n > 0 ? base + s : base; n += n > 0 ? -1 : 1; }
+    f += n * s;
+    setFreq((uint32_t)constrain(f, (int64_t)100000, (int64_t)60000000));
+  }
+}
+void knobNextStep() {                             // the knob's press, the mouse's right button
+  if (page != PG_MAIN) return;
+  int i = 0;
+  while (i < NSTEPS && STEPS[i] != tuneStep) i++;
+  tuneStep = STEPS[(i + 1) % NSTEPS];
+  dSub = true;
+  drawFreq();
+}
+void knobLock() {                                 // the knob's hold, the mouse's middle button
+  if (page != PG_MAIN) return;
+  locked = !locked;
+  dSub = true;
+  drawButtons();
+  drawFreq();
+}
+
+void usbKnobPoll() {
+#ifdef ESP_PLATFORM
+  int st = uk::steps, pr = uk::presses;
+  bool hold = false;
+  static bool holdDone = false;
+  if (uk::btnDown && !holdDone && millis() - uk::btnDownAt > 700) { holdDone = true; hold = true; uk::btnDown = false; }
+  if (!uk::btnDown && !hold) holdDone = false;
+  if (!st && !pr && !hold) return;
+  uk::steps -= st;
+  uk::presses -= pr;
+  // many knobs send two key reports for each click: S.usbDiv reports make one step
+  static int acc = 0;
+  static uint32_t accAt = 0;
+  if (st) {
+    if (millis() - accAt > 400) acc = 0;          // a half click left over long ago
+    accAt = millis();
+    acc += st;
+    st = acc / (int)S.usbDiv;
+    acc -= st * (int)S.usbDiv;
+  }
+  if (dimmedNow) { wakeScreen(); return; }       // the first touch of the knob only wakes the screen
+  wakeScreen();
+  knobTurn(st);
+  if (pr) knobNextStep();
+  if (hold) knobLock();
+#endif
+}
+
+// ---- a USB mouse: a pointer; the left button is a finger on the screen (tap, drag), the wheel
+// turns like the knob, the right button steps the tuning step, the middle one locks the VFO ----
+// The pointer: a 12 x 17 arrow drawn three times the size (36 x 51). B outline, W fill.
+const char* const CUR_ART[] = {
+  "B...........", "BB..........", "BWB.........", "BWWB........", "BWWWB.......", "BWWWWB......",
+  "BWWWWWB.....", "BWWWWWWB....", "BWWWWWWWB...", "BWWWWWWWWB..", "BWWWWWBBBBB.", "BWWBWWB.....",
+  "BWB.BWWB....", "BB..BWWB....", "B....BWWB...", ".....BWWB...", "......BB...."};
+const int CUR_S = 3, CUR_W = 12 * CUR_S, CUR_H = 17 * CUR_S;
+int curX = W / 2, curY = H / 2;
+bool curShown = false;
+int curBx = 0, curBy = 0, curBw = 0, curBh = 0;
+lgfx::swap565_t curBg[CUR_W * CUR_H];             // the screen under the pointer
+lgfx::swap565_t curImg[CUR_W * CUR_H];            // what the pointer's square looks like on screen
+lgfx::swap565_t curNow[CUR_W * CUR_H];
+
+bool mouseActive() {
+#ifdef ESP_PLATFORM
+  return uk::mousePresent && millis() - uk::mouseAt < 20000;   // the pointer hides after 20 s
+#else
+  return false;
+#endif
+}
+void curCompose() {                               // the background with the arrow on it
+  for (int y = 0; y < curBh; y++)
+    for (int x = 0; x < curBw; x++) {
+      char c = CUR_ART[y / CUR_S][x / CUR_S];
+      lgfx::swap565_t& o = curImg[y * curBw + x];
+      if (c == 'B') o.raw = 0x0000;
+      else if (c == 'W') o.raw = 0xFFFF;
+      else o = curBg[y * curBw + x];
+    }
+}
+// Something drew under the pointer: take the new pixels into the background. A pixel that
+// differs from what the pointer's square looked like was drawn over since.
+bool curReconcile() {
+  tft.readRect(curBx, curBy, curBw, curBh, curNow);
+  bool changed = false;
+  for (int i = 0; i < curBw * curBh; i++)
+    if (curNow[i].raw != curImg[i].raw) { curBg[i] = curNow[i]; changed = true; }
+  return changed;
+}
+// After each pass of the loop: the pointer is drawn only when it moved, appeared, or the screen
+// under it changed, so it doesn't flicker.
+// A screenshot: take the pointer off the screen first (the next loop puts it back)
+void cursorOffForShot() {
+  if (!curShown) return;
+  curReconcile();
+  tft.pushImage(curBx, curBy, curBw, curBh, curBg);
+  curShown = false;
+}
+void cursorUpdate() {
+  bool want = mouseActive();
+  if (curShown) {
+    bool changed = curReconcile();
+    bool moved = curX != curBx || curY != curBy;
+    if (!want || moved) {                         // take it away: the background back
+      tft.pushImage(curBx, curBy, curBw, curBh, curBg);
+      curShown = false;
+    } else {
+      if (changed) { curCompose(); tft.pushImage(curBx, curBy, curBw, curBh, curImg); }
+      return;
+    }
+  }
+  if (!want) return;
+  curBx = curX; curBy = curY;
+  curBw = min(CUR_W, W - curX); curBh = min(CUR_H, H - curY);
+  if (curBw <= 0 || curBh <= 0) return;
+  tft.readRect(curBx, curBy, curBw, curBh, curBg);
+  curCompose();
+  tft.pushImage(curBx, curBy, curBw, curBh, curImg);
+  curShown = true;
+}
+bool mouseLeftDown() {
+#ifdef ESP_PLATFORM
+  return mouseActive() && (uk::mouseBtn & 1);
+#else
+  return false;
+#endif
+}
+void mousePoll() {
+#ifdef ESP_PLATFORM
+  if (!uk::mousePresent) return;
+  int dx = uk::mouseDx, dy = uk::mouseDy, wh = uk::mouseWheel;
+  uk::mouseDx -= dx; uk::mouseDy -= dy; uk::mouseWheel -= wh;
+  if (dx || dy) {
+    float m = sqrtf((float)(dx * dx + dy * dy));
+    float g = 1.0f + min(m / 6.0f, 3.0f);         // faster moves go further
+    curX = constrain(curX + (int)lroundf(dx * g), 0, W - 1);
+    curY = constrain(curY + (int)lroundf(dy * g), 0, H - 1);
+    if (dimmedNow) wakeScreen();
+    lastTouchAt = millis();
+  }
+  if (wh) { if (dimmedNow) wakeScreen(); else { lastTouchAt = millis(); knobTurn(wh); } }
+  static uint8_t was = 0;
+  uint8_t b = uk::mouseBtn;
+  if ((b & 2) && !(was & 2)) knobNextStep();      // right
+  if ((b & 4) && !(was & 4)) knobLock();          // middle
+  was = b;
+#endif
+}
+}  // namespace t5
 namespace t5 {
 Btn btnPtt = {604, 12, 180, TOP_H - 24, "TALK"};
 int freqX() { return S.audio ? 800 : 600; }
@@ -72,6 +253,11 @@ void drawBtn(const Btn& b, const char* value, bool hot) {
   tft.drawString(value, b.x + b.w / 2, b.y + b.h / 2 + 12);
 }
 
+// where each digit of the frequency sits, so a tap on one makes it the tuning step (like the CYD)
+struct FreqDigit { int16_t x0, x1; uint32_t place; };
+FreqDigit fdig[10];
+int nFdig = 0;
+
 void drawFreq() {
   tft.fillRect(freqX(), 0, W - freqX(), TOP_H, BG);
   char f[24];
@@ -79,11 +265,45 @@ void drawFreq() {
   snprintf(f, sizeof f, "%lu.%03lu.%03lu", (unsigned long)(hz / 1000000), (unsigned long)(hz / 1000 % 1000), (unsigned long)(hz % 1000));
   tft.setFont(&fonts::FreeSansBold24pt7b);
   tft.setTextSize(2);
-  tft.setTextColor(TEXT, BG);
-  tft.setTextDatum(middle_right);
-  tft.drawString(f, W - 24, TOP_H / 2 + 4);
+  tft.setTextColor(locked ? DIM : TEXT, BG);
+  tft.setTextDatum(middle_left);
+  int x = W - 24 - tft.textWidth(f);
+  uint32_t place = 1;
+  for (const char* p = f; *p; p++) if (isdigit((unsigned char)*p)) place *= 10;
+  place /= 10;
+  nFdig = 0;
+  for (const char* p = f; *p; p++) {
+    char c[2] = {*p, 0};
+    int w = tft.textWidth(c);
+    tft.drawString(c, x, TOP_H / 2 + 4);
+    if (isdigit((unsigned char)*p)) {
+      if (nFdig < 10) fdig[nFdig++] = {(int16_t)x, (int16_t)(x + w), place};
+      if (place == tuneStep) tft.fillRect(x + 3, TOP_H - 9, w - 6, 5, ACCENT);
+      place /= 10;
+    }
+    x += w;
+  }
   tft.setTextSize(1);
   shownFreq = hz;
+}
+
+void drawButtons();
+
+// a tap on the frequency: the digit under it becomes the tuning step
+bool freqDigitPress(int x, int y) {
+  if (y >= TOP_H || x < freqX() || !nFdig) return false;
+  int best = -1, bestD = 1 << 30;
+  for (int i = 0; i < nFdig; i++) {
+    int mid = (fdig[i].x0 + fdig[i].x1) / 2, d = abs(x - mid);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  if (best < 0 || bestD > 60) return true;      // on the frequency but not near a digit
+  if (fdig[best].place > 1000000) return true;  // steps of 10 MHz and up aren't useful
+  tuneStep = fdig[best].place;
+  dSub = true;                                  // the STEP badge
+  drawFreq();
+  drawButtons();
+  return true;
 }
 
 void drawTop() {
@@ -118,6 +338,13 @@ void drawStatus() {
     tft.setTextColor(webAudioPlaying() ? GREEN : AMBER, BG);
     x += tft.drawString("AUDIO", x, y + STAT_H / 2) + 30;
   }
+#ifdef ESP_PLATFORM
+  if (uk::state) {                                     // the USB knob
+    static const char* const US[] = {"", "KNOB", "USB: NO VOLUME KEYS", "USB HOST ERROR", "USB: STARTING", "MOUSE"};
+    tft.setTextColor(uk::state == 1 || uk::state == 5 ? GREEN : (uk::state == 3 ? RED : AMBER), BG);
+    x += tft.drawString(US[uk::state], x, y + STAT_H / 2) + 30;
+  }
+#endif
   char b[48];
   if (locked) { tft.setTextColor(AMBER, BG); x += tft.drawString("VFO LOCKED", x, y + STAT_H / 2) + 30; }
   snprintf(b, sizeof b, "STEP %s", stepShort(tuneStep).c_str());
@@ -180,7 +407,10 @@ void drawButtons() {
   drawBtn(btnDn, "DOWN", pressed == &btnDn);
   drawBtn(btnFrq, "123", pressed == &btnFrq);
   drawBtn(btnLck, locked ? "LOCKED" : "LOCK", locked);
-  drawBtn(btnStp, stepShort(tuneStep).c_str(), pressed == &btnStp);
+  { char v[12];
+    shownSfi = S.solar && solar.ok ? solar.sfi : -1;
+    if (shownSfi >= 0) snprintf(v, sizeof v, "SFI %d", shownSfi); else strcpy(v, "VIEW");
+    drawBtn(btnCnd, v, false); }
   char sp[12];
   snprintf(sp, sizeof sp, "%lu kHz", (unsigned long)(SPANS[S.spanIdx] / 1000));
   drawBtn(btnSpn, sp, pressed == &btnSpn);
@@ -212,21 +442,17 @@ void onPress(int x, int y) {
   if (inBtn(btnBand, x, y)) { showBandSheet(); return; }
   if (inBtn(btnMode, x, y)) { showModeSheet(); return; }
   if (tilesPress(x, y)) return;
+  if (freqDigitPress(x, y)) return;
   if (y >= TOP_H && y < TOP_H + STAT_H && x > W - 320) { drawCondT5(); return; }   // the clock: conditions
   if (inBtn(btnDn, x, y)) pressed = &btnDn;
-  else if (inBtn(btnStp, x, y)) pressed = &btnStp;
+  else if (inBtn(btnCnd, x, y)) { if (S.solar && !solar.ok) solarWant = true; drawCondT5(); return; }
   else if (inBtn(btnSpn, x, y)) pressed = &btnSpn;
   else if (inBtn(btnFrq, x, y)) { if (!locked) showFreqPad(); return; }
-  else if (inBtn(btnLck, x, y)) { locked = !locked; dSub = true; drawButtons(); drawTop(); return; }
+  else if (inBtn(btnLck, x, y)) { locked = !locked; dSub = true; drawButtons(); drawTop(); drawFreq(); return; }
   else if (inBtn(btnUp, x, y)) pressed = &btnUp;
   if (pressed == &btnDn) tuneBy(-1);
   else if (pressed == &btnUp) tuneBy(1);
-  else if (pressed == &btnStp) {
-    int i = 0;
-    while (i < NSTEPS && STEPS[i] != tuneStep) i++;
-    tuneStep = STEPS[(i + 1) % NSTEPS];
-    dSub = true;
-  } else if (pressed == &btnSpn) {
+  else if (pressed == &btnSpn) {
     S.spanIdx = (S.spanIdx + 1) % NSPANS;
     saveSettings();
   }
@@ -235,6 +461,7 @@ void onPress(int x, int y) {
 
 void handleTouch() {
   T5Touch t = t5ReadTouch();
+  if (!t.down && mouseLeftDown()) { t.down = true; t.x = curX; t.y = curY; t.size = 1; }   // the mouse's left button
   uint32_t now = millis();
   if (t.down) {
 
@@ -244,7 +471,7 @@ void handleTouch() {
       pressAt = repeatAt = now;
       if (touches < 12) { touches++; Serial.printf("[touch] press at %d,%d size %d\n", t.x, t.y, t.size); }
       if (page == PG_MAIN && panelCtl >= 0 && panelTouch(t.x, t.y, true)) {}
-      else if (page == PG_MAIN && inScope(t.y)) scopePress(t.x);
+      else if (page == PG_MAIN && inScope(t.y)) scopePress(t.x, t.y);
       else onPress(t.x, t.y);
     } else if (page == PG_MAIN && (pressed == &btnDn || pressed == &btnUp) && now - pressAt > 450 && now - repeatAt > 90) {
       repeatAt = now;                         // hold to keep tuning
@@ -295,6 +522,7 @@ void updateLed() { dSub = true; }             // the status dot stands in for an
 
 
 void sendScreenSerial() {
+  t5::cursorOffForShot();                       // no mouse pointer in the picture
   const int W = t5::W, H = t5::H;
   Serial.write((const uint8_t*)"JSCR", 4);
   uint8_t hdr[5] = {(uint8_t)(W & 255), (uint8_t)(W >> 8), (uint8_t)(H & 255), (uint8_t)(H >> 8), 1};
@@ -325,6 +553,7 @@ void sendScreenSerial() {
 
 void handleShotBmp() {
   if (!webAuth()) return;
+  t5::cursorOffForShot();                       // no mouse pointer in the picture
   const int W = t5::W, H = t5::H;
   const uint32_t rowBytes = W * 3;
   const uint32_t size = 54 + rowBytes * H;
@@ -379,6 +608,9 @@ void uiSetup(uint32_t maint) {
   M5.Display.setBrightness(brightLevel());
   Serial.printf("[boot] Tab5 screen %dx%d (M5Unified, board %d)\n", M5.Display.width(), M5.Display.height(), (int)M5.getBoard());
   if (!DEMO_MODE && S.audio) webAudioBegin();
+#ifdef ESP_PLATFORM
+  uk::begin();                                 // the USB-A port: a volume knob
+#endif
   if (!DEMO_MODE) {
     splash(wifiConfigured() ? ("Connecting to " + S.ssid).c_str() : "Wi-Fi is not set up yet");
     coreStartNetwork();
@@ -389,8 +621,14 @@ void uiSetup(uint32_t maint) {
   else t5::drawAll();
 }
 
+void uiLoopInner();
 void uiLoop() {
+  uiLoopInner();
+  t5::cursorUpdate();                             // the mouse pointer, on top
+}
+void uiLoopInner() {
   M5.update();
+  t5::mousePoll();
   checkRadioUpdate();
   t5::handleTouch();
   if (webAudioPoll()) dSub = true;
@@ -398,6 +636,8 @@ void uiLoop() {
   if (supplyDirty) { supplyDirty = false; dSub = true; }
   static uint32_t dimAt = 0;
   if (millis() - dimAt > 1000) { dimAt = millis(); t5::dimPollT5(); }
+  if (volSaveAt && millis() - volSaveAt > 2000) { volSaveAt = 0; saveSettings(); }
+  t5::usbKnobPoll();
   if (otaDirty) { otaDirty = false; if (t5::page == t5::PG_SETUP) t5::drawSetup(); }
   if (relayoutDirty) { relayoutDirty = false; if (t5::page == t5::PG_MAIN) t5::dirty = true; }
   if (t5::page != t5::PG_MAIN) {               // SETUP, the Wi-Fi list or the keyboard
@@ -411,7 +651,14 @@ void uiLoop() {
   if (t5::dirty) { t5::drawAll(); dHeader = dSub = dMeter = false; return; }
   if (panelCtl >= 0 && millis() - panelTouched > 8000) { closePanel(); t5::scopeRedraw = true; }
   static int lastFam = -1;
-  if (modeFamily() != lastFam) { lastFam = modeFamily(); pageIdx = 0; closePanel(); t5::scopeRedraw = true; dCtl = true; }
+  if (modeFamily() != lastFam) {               // new tiles; the speaker takes this mode's volume
+    lastFam = modeFamily();
+    pageIdx = 0;
+    if (panelCtl != C_VOL) { closePanel(); t5::scopeRedraw = true; }   // the speaker panel stays open
+    speakerVolSync();
+    if (panelCtl == C_VOL) dPanel = true;
+    dCtl = true;
+  }
   if (ctlTciDirty) { ctlTciDirty = false; dCtl = true; if (panelCtl >= 0) dPanel = true; }
   if (jmodeChanged) { jmodeChanged = false; dHeader = dSub = dCtl = true; }
   if (panelCtl >= 0) { if (dPanel) t5::drawPanel(); }
@@ -424,8 +671,8 @@ void uiLoop() {
   if (millis() - lastSec > 1000) { lastSec = millis(); dSub = true; speakerVolSync(); if (cwOn) dCtl = true; }
   static bool lastKeyed = false;
   if (S.audio && webAudioKeyed() != lastKeyed) { lastKeyed = webAudioKeyed(); dHeader = true; }
-  if (volSaveAt && millis() - volSaveAt > 2000) { volSaveAt = 0; saveSettings(); }
   if (dSub) { dSub = false; t5::drawStatus(); }
+  if ((S.solar && solar.ok ? solar.sfi : -1) != t5::shownSfi) t5::drawButtons();   // new solar figures
   tft.endWrite();
   static uint32_t logAt = 0;
   if (millis() - logAt > 10000) {

@@ -26,6 +26,49 @@ void drawTitle(const char* title, const char* right) {
 bool hitBack(int x, int y) { return y < TITLE_H && x < 230; }
 bool hitRight(int x, int y) { return y < TITLE_H && x > W - 230; }
 
+// The speaker volume in a title bar (FT8 decodes, macros): -  SPKR 25%  +. With it the title
+// moves left to make room.
+const int SPK_M = 760, SPK_V = 840, SPK_P = 960, SPK_BW = 76;   // minus, value, plus
+bool spkShown() { return volIsSpeaker(); }
+void drawSpkTitle() {
+  if (!spkShown()) return;
+  tft.fillRect(SPK_M - 6, 4, SPK_P + SPK_BW - SPK_M + 12, TITLE_H - 8, PANEL);
+  for (int k = 0; k < 2; k++) {
+    int x = k ? SPK_P : SPK_M;
+    tft.drawRoundRect(x, 14, SPK_BW, TITLE_H - 28, 12, ACCENT);
+    tft.fillRect(x + 22, TITLE_H / 2 - 3, SPK_BW - 44, 6, ACCENT);
+    if (k) tft.fillRect(x + SPK_BW / 2 - 3, TITLE_H / 2 - 16, 6, 32, ACCENT);
+  }
+  tft.setTextDatum(top_center);
+  tft.setFont(&fonts::FreeSans12pt7b);
+  tft.setTextColor(DIM, PANEL);
+  tft.drawString("SPKR", (SPK_V + SPK_P) / 2, 10);
+  tft.setTextDatum(bottom_center);
+  tft.setFont(&fonts::FreeSansBold18pt7b);
+  tft.setTextColor(TEXT, PANEL);
+  tft.drawString((String(spkVol()) + "%").c_str(), (SPK_V + SPK_P) / 2, TITLE_H - 8);
+}
+void drawTitleSpk(const char* title, const char* right) {
+  if (!spkShown()) { drawTitle(title, right); return; }
+  drawTitle("", right);
+  tft.setFont(&fonts::FreeSansBold18pt7b);
+  tft.setTextDatum(middle_center);
+  tft.setTextColor(TEXT, PANEL);
+  tft.drawString(title, (230 + SPK_M) / 2, TITLE_H / 2);
+  drawSpkTitle();
+}
+bool hitSpk(int x, int y) {                     // true if the tap was on - or +
+  if (!spkShown() || y >= TITLE_H) return false;
+  int d = x >= SPK_M - 10 && x < SPK_M + SPK_BW + 10 ? -5 : (x >= SPK_P - 10 && x < SPK_P + SPK_BW + 10 ? 5 : 0);
+  if (!d) return x >= SPK_M && x < SPK_P + SPK_BW;   // between them: ignore
+  spkVol() = constrain(spkVol() + d, 0, 100);
+  spkApply();
+  CTL[C_VOL].value = spkVol() / 100.0f;
+  volSaveAt = millis();
+  drawSpkTitle();
+  return true;
+}
+
 // ---------------- keyboard ----------------
 enum KbFor { KB_PASS, KB_SSID, KB_HOST, KB_DXCALL, KB_RST, KB_FTM };
 KbFor kbFor = KB_PASS;
@@ -242,10 +285,10 @@ void onWifiPress(int x, int y) {
   showKeys(KB_PASS, "Password for " + kbSsid, netName[i] == S.ssid ? S.pass : String(""));
 }
 
-// ---------------- SETUP: the CYD's settings, two columns of six, two pages ----------------
+// ---------------- SETUP: the CYD's settings, two columns of six, a page of twelve ----------------
 enum Row { SR_WIFI, SR_HOST, SR_ROT, SR_WF, SR_SPAN, SR_IQINV, SR_PEAK, SR_WFBLK, SR_WFCON, SR_BPLAN,
            SR_UNITS, SR_POTA, SR_CLUSTER, SR_SWRMAX, SR_BGUARD, SR_BRIGHT, SR_DIM, SR_NIGHT, SR_SOLAR,
-           SR_AUDIO, SR_VOL, SR_FW, SR_POWER, SR_RESET, SR_COUNT };
+           SR_AUDIO, SR_VOL, SR_KNOB, SR_FW, SR_POWER, SR_RESET, SR_COUNT };
 const int SR_PER_COL = 6, SR_PER_PAGE = 12, SR_PAGES = (SR_COUNT + SR_PER_PAGE - 1) / SR_PER_PAGE;
 const int CELL_W = (W - 48) / 2, CELL_H = 88;
 int setupPg = 0;
@@ -260,7 +303,7 @@ const char* rowName(int r) {
   static const char* N[SR_COUNT] = {"Wi-Fi network", "jeSDR address", "Rotation", "Waterfall", "Span", "Flip IQ",
     "Peak hold", "Waterfall black level", "Waterfall contrast", "Band plan", "Distance", "POTA spots",
     "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data",
-    "Radio audio", "Speaker volume", "Firmware", "Power", "Reset settings"};
+    "Radio audio", "Speaker volume", "USB knob", "Firmware", "Power", "Reset settings"};
   return N[r];
 }
 
@@ -301,7 +344,8 @@ String rowValue(int r, uint16_t& col) {
       if (!S.audio) return "Off";
       col = webAudioPlaying() ? GREEN : AMBER;
       return String("On  (") + webAudioStatus() + ")";
-    case SR_VOL:    return String(S.vol * 10) + "%";
+    case SR_VOL:    return String(S.vol) + "%,  data modes " + String(S.volDig) + "%";
+    case SR_KNOB:   return S.usbDiv == 1 ? "1 step a report" : String(S.usbDiv) + " reports a step (tap if it jumps or lags)";
     case SR_FW:
       if (otaState == OTA_AVAIL) { col = GREEN; return String("v") + otaRemote + (fwArmed && millis() - fwArmed < 5000 ? ": tap again" : ": tap to install"); }
       col = DIM;
@@ -384,7 +428,8 @@ void onSetupPress(int x, int y) {
       case SR_NIGHT:   S.night = !S.night; applyNightT5(S.night); saveSettings(); drawSetup(); return;
       case SR_SOLAR:   S.solar = !S.solar; if (S.solar) solarWant = true; break;
       case SR_AUDIO:   S.audio = !S.audio; if (S.audio) webAudioBegin(); break;
-      case SR_VOL:     S.vol = S.vol >= 10 ? 0 : S.vol + 1; break;
+      case SR_VOL:     spkVol() = spkVol() >= 100 ? 0 : (spkVol() + 10) / 10 * 10; spkApply(); break;
+      case SR_KNOB:    S.usbDiv = S.usbDiv >= 3 ? 1 : S.usbDiv + 1; break;
       case SR_FW:
         if (otaState == OTA_CHECKING || otaState == OTA_RUNNING) break;
         if (otaState == OTA_AVAIL) {

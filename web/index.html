@@ -128,7 +128,7 @@
   .t5-view img { display: block; width: 100%; height: auto; aspect-ratio: 16/9; }
   .t5-cap { margin: 14px 2px 0; color: var(--steel); font-size: 15px; min-height: 46px; }
   .t5-cap b { color: var(--text); }
-  .t5-thumbs { display: grid; grid-template-columns: repeat(5,1fr); gap: 8px; margin-top: 14px; }
+  .t5-thumbs { display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; margin-top: 14px; }
   .t5-thumbs button { padding: 0; border: 2px solid var(--edge); border-radius: 7px; background: none; cursor: pointer; overflow: hidden; transition: border-color .2s, transform .2s; }
   .t5-thumbs button:hover { transform: translateY(-2px); border-color: var(--blue); }
   .t5-thumbs button.on { border-color: var(--amber); }
@@ -327,14 +327,15 @@
         <div class="t5-thumbs" id="t5thumbs"></div>
       </div>
       <ul class="t5-list reveal">
-        <li><b>Listen and talk</b><span>jeSDR's receive audio plays on the Tab5's speaker or headphone jack. Hold TALK to transmit from its microphones.</span></li>
-        <li><b>A waterfall worth looking at</b><span>Full width, with peak hold and the band plan. Tap a signal to tune, or drag sideways to tune by hand.</span></li>
+        <li><b>Listen and talk</b><span>jeSDR's receive audio plays on the Tab5's speaker or headphone jack, with its own level for the data modes. Hold TALK to transmit from its microphones.</span></li>
+        <li><b>A waterfall worth looking at</b><span>Full width, with peak hold and the band plan. Tap a signal to tune, or drag sideways to tune by hand. With CW DEC on, the decoded text runs along the bottom.</span></li>
         <li><b>Set up on the screen</b><span>Pick Wi-Fi from a scan and type with a full keyboard that has a period key for addresses like sbitx.local. No calibration needed.</span></li>
         <li><b>Everything from the small screens</b><span>FT8 decodes, spots, macros, 24 memories, conditions with the grey line, and the who-heard-me map.</span></li>
-        <li><b>Made for the shack</b><span>Battery gauge and power off, night theme, dimming, VFO lock, direct frequency entry, either landscape orientation, and updates over Wi-Fi.</span></li>
+        <li><b>A knob or a mouse</b><span>Plug a USB volume knob into the USB-A port to tune and set levels, or a mouse to point and click, its wheel tuning like the knob.</span></li>
+        <li><b>Made for the shack</b><span>Battery gauge and power off, night theme, dimming, VFO lock, a tap on any digit to set the tuning step, direct frequency entry, the solar flux on its own button, either landscape orientation, and updates over Wi-Fi.</span></li>
       </ul>
     </div>
-    <p class="t5-note reveal">The main and night screens are from a Tab5 on the air. The others are from the Tab5 firmware in demo mode, at its full 1280x720.</p>
+    <p class="t5-note reveal">The main, CW decoder, FT8 decodes, spots, conditions and night screens were captured from a Tab5 on the air. The others are from the Tab5 firmware in demo mode, at its full 1280x720.</p>
   </div>
 </section>
 
@@ -406,7 +407,7 @@
         <span class="tag pop">Bigger screens</span>
         <h3>3.5" to 7" and the Tab5</h3>
         <p>Room for a much taller waterfall. Big panels show the interface at twice the size, easy to read from the operating chair.
-          The M5Stack Tab5 also brings the radio's audio from jeSDR to its speaker or headphones, and has a PTT button for its microphones. <a href="#tab5">See the Tab5 screens</a>.</p>
+          The M5Stack Tab5 also brings the radio's audio from jeSDR to its speaker or headphones, has a PTT button for its microphones, and takes a USB knob or mouse. <a href="#tab5">See the Tab5 screens</a>.</p>
         <div class="spec">Elecrow CrowPanel <b>Advance</b> 7.0" (ESP32-S3, 800x480)<br>M5Stack Tab5 (ESP32-P4, 5" 1280x720): radio audio and PTT<br>Freenove ESP32-S3 2.8" / 3.5" · Sunton 3.2" / 3.5"</div>
         <ul class="buy">
           <li><a href="https://www.elecrow.com/crowpanel-advance-7-0-hmi-esp32-ai-display-800x480-artificial-intelligent-ips-touch-screen-support-meshtastic-and-arduino-lvgl-micropython.html" target="_blank" rel="noopener">Elecrow: CrowPanel Advance 7.0" <small>ESP32-S3 version</small></a></li>
@@ -611,16 +612,17 @@
   // ---- Tab5 gallery ----
   const T5 = [
     ["main",    "Main screen", "Band, mode, SETUP and TALK on top, the frequency, the S-meter, a full-width spectrum and waterfall, the control tiles and the tuning row."],
-    ["dec",     "FT8 decodes", "Decodes as they arrive, with distance and bearing. Tap one, then ANSWER, or call CQ. HALT stops at once."],
-    ["panel",   "Speaker volume", "The VOL tile becomes SPKR and sets the Tab5's own speaker. Every level opens a big adjuster."],
+    ["cw",      "CW decoder", "With CW DEC on, the speed and the decoded text run along the bottom of the waterfall. Tap the strip to zero-beat."],
+    ["dec",     "FT8 decodes", "Decodes as they arrive, with distance and bearing. Tap one, then ANSWER, or call CQ. HALT stops at once. SPKR - and + set the volume without leaving the page."],
+    ["panel",   "Speaker volume", "The VOL tile becomes SPKR and sets the Tab5's own speaker, with a separate level for the data modes. Every level opens a big adjuster, which a USB knob or mouse wheel turns too."],
     ["spots",   "Spots on the band", "POTA, RBN and DX cluster spots for the band you are on. Tap one to tune to it."],
-    ["macros",  "Macros", "CW and digital macros, FT8 controls or the voice keyer, depending on the mode, with a big STOP."],
+    ["macros",  "Macros", "CW and digital macros, FT8 controls or the voice keyer, depending on the mode, with a big STOP and the speaker volume in the title bar."],
     ["mem",     "Memories", "24 channels on two pages. RECALL, STORE and DELETE with one tap each."],
     ["cond",    "Conditions", "Solar flux, sunspots, K and A, X-ray and noise, the band forecast for day and night, and the grey line."],
     ["heard",   "Who heard me", "Stations that heard you in the last 30 minutes, from PSK Reporter, on a day-and-night world map."],
     ["freqpad", "Direct frequency entry", "FREQ opens a keypad: type the frequency, then MHz or kHz."],
     ["band",    "Band picker", "Every HF band from 80 to 10 meters, one tap away."],
-    ["setup",   "SETUP", "Wi-Fi, jeSDR's address, rotation, waterfall, spots, guards, brightness, night theme, audio, firmware and power, all on the screen."],
+    ["setup",   "SETUP", "Wi-Fi, jeSDR's address, rotation, waterfall, spots, guards, brightness, night theme, audio, the USB knob, firmware and power, all on the screen."],
     ["wifi",    "Wi-Fi from a scan", "Pick your network from the list, or type the name of a hidden one."],
     ["hostkeys","Keyboard", "A full keyboard with period and dash keys, for passwords, addresses and call signs."],
     ["night",   "Night theme", "All red, to keep your night vision while you operate."],

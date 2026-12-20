@@ -84,6 +84,7 @@ input[type=checkbox]{width:auto;justify-self:start}
   <h2 style="margin-top:20px">Radio audio</h2>
   <label>Radio audio<input id=audio type=checkbox></label>
   <label>Speaker volume<select id=vol></select></label>
+  <label>Speaker volume, data modes<select id=vold></select></label>
   <label>jeSDR web password<input id=wpass type=password placeholder="only if jeSDR asks (WEBPASS)" autocomplete=off></label>
   <div class=hint id=audiost></div>
   <div class=hint>Plays the radio's receive audio (after its noise reduction and EQ) on this display's speaker
@@ -156,8 +157,8 @@ async function load(){
     ['peak','wfblk','wfcon','bplan'].forEach(k=>{if(s[k]!==undefined)$(k).value=s[k];});$('miles').value=s.miles?'1':'0';
     $('pota').checked=!!s.pota;$('cluster').value=s.cluster||0;$('chost').value=s.chost||'';$('spotst').textContent=s.spotstatus||'';
     $('swrmax').value=s.swrmax===undefined?3:s.swrmax;$('bguard').checked=s.bguard!==false;
-    if(s.hasaudio){$('audiobox').style.display='';const v=$('vol');if(!v.options.length)for(let i=0;i<=10;i++)v.add(new Option(i*10+'%',i));
-      v.value=s.vol;$('audio').checked=!!s.audio;$('audiost').textContent=s.audio?'Status: '+s.audiost:'';
+    if(s.hasaudio){$('audiobox').style.display='';const v=$('vol'),vd=$('vold');if(!v.options.length)for(let i=0;i<=100;i+=5){v.add(new Option(i+'%',i));vd.add(new Option(i+'%',i));}
+      v.value=s.vol;vd.value=s.vold;$('audio').checked=!!s.audio;$('audiost').textContent=s.audio?'Status: '+s.audiost:'';
       $('wpass').placeholder=s.wpassset?'(saved; type to change)':'only if jeSDR asks (WEBPASS)';}
     $('knob').checked=!!s.knob;['kna','knb','kns','kndiv'].forEach(k=>{if(s[k]!==undefined)$(k).value=s[k];});
     $('knrev').checked=!!s.knrev;$('knmsg').textContent=s.knmsg||'';
@@ -188,7 +189,7 @@ async function saveSettings(){
   f.set('span',$('span').value);f.set('iqinv',$('iqinv').checked?'1':'0');
   ['peak','wfblk','wfcon','bplan','miles','cluster','chost'].forEach(k=>f.set(k,$(k).value.trim()));
   f.set('pota',$('pota').checked?'1':'0');f.set('swrmax',$('swrmax').value);f.set('bguard',$('bguard').checked?'1':'0');
-  if($('audiobox').style.display!=='none'){f.set('audio',$('audio').checked?'1':'0');f.set('vol',$('vol').value);
+  if($('audiobox').style.display!=='none'){f.set('audio',$('audio').checked?'1':'0');f.set('vol',$('vol').value);f.set('vold',$('vold').value);
     if($('wpass').value)f.set('wpass',$('wpass').value);}
   f.set('knob',$('knob').checked?'1':'0');['kna','knb','kns','kndiv'].forEach(k=>f.set(k,$(k).value));
   f.set('knrev',$('knrev').checked?'1':'0');

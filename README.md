@@ -51,7 +51,19 @@ The Tab5 runs its own screen, built for its 5" display, on M5Stack's own librari
   frequency; a status line with the link, VFO lock, audio, supply, battery, address and clock (tap the
   clock for Conditions); the S-meter; a full-width spectrum and waterfall (tap a signal to tune to it,
   drag sideways to tune by the drag); the control tiles with PAGE; and TUNE DOWN, FREQ, TUNE UP,
-  STEP, SPAN and LOCK. FREQ opens a keypad: type the frequency, then MHz or kHz.
+  CONDITIONS, SPAN and LOCK. FREQ opens a keypad: type the frequency, then MHz or kHz. Tap a digit
+  of the frequency to make it the tuning step (it's underlined). CONDITIONS shows the solar flux
+  and opens the Conditions page.
+- **USB knob:** plug a USB volume knob (such as the AIMOS AM-U001) into the USB-A port and it works
+  like the CYD's tuning knob. Turning it tunes by the tuning step (a fast spin takes bigger strides),
+  or adjusts the control whose panel is open: tap SPKR, IF GAIN, NR ... and turn. Pressing it moves
+  to the next tuning step; holding it locks the VFO, on knobs that report how long they're held. On
+  the FT8 decodes and macros pages it sets the speaker volume. The status line shows KNOB when one
+  is found.
+- **USB mouse:** a wired mouse or a wireless one's receiver (such as Logitech Unifying) on the USB-A
+  port brings up a pointer. The left button is a finger: tap, hold and drag as on the screen. The
+  wheel turns like the knob (tunes, or adjusts the open control), the right button moves to the
+  next tuning step and the middle button locks the VFO. The pointer hides after 20 seconds idle.
 - **SETUP** is on the screen: Wi-Fi (a network list and a keyboard), jeSDR's address, rotation
   (landscape flipped by default, or landscape), the waterfall and spectrum settings, spots, guards,
   brightness and dimming, night theme, solar data, radio audio and speaker volume, firmware updates,

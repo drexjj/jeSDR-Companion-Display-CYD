@@ -121,7 +121,7 @@ void handleGetSettings() {
 #endif
   j += ",\"audio\":";
   j += S.audio ? "true" : "false";
-  j += ",\"vol\":" + String(S.vol) + ",\"wpassset\":";
+  j += ",\"vol\":" + String(S.vol) + ",\"vold\":" + String(S.volDig) + ",\"wpassset\":";
   j += S.webPass.length() ? "true" : "false";
   j += ",\"audiost\":\"" + jsonEsc(String(webAudioStatus())) + "\"";
   j += ",\"kndiv\":" + String(S.knDiv) + ",\"knrev\":";
@@ -211,7 +211,9 @@ void handlePostSettings() {
   }
   if (web.hasArg("audio")) {
     bool a = web.arg("audio") == "1";
-    if (web.hasArg("vol")) S.vol = constrain((int)web.arg("vol").toInt(), 0, 10);
+    if (web.hasArg("vol"))  S.vol = constrain((int)web.arg("vol").toInt() / 5 * 5, 0, 100);
+    if (web.hasArg("vold")) S.volDig = constrain((int)web.arg("vold").toInt() / 5 * 5, 0, 100);
+    spkApply();
     if (web.hasArg("wpass") && web.arg("wpass").length()) S.webPass = web.arg("wpass");
 #if defined(HAL_AUDIO_TAB5)
     if (a != S.audio) { S.audio = a; if (a) webAudioBegin(); themeDirty = true; relayoutDirty = true; }

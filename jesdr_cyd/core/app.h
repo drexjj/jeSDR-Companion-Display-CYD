@@ -34,13 +34,17 @@ void coreStartNetwork() {
   startNetwork();
   Serial.println("[boot] Wi-Fi started");
   xTaskCreatePinnedToCore(tciTask, "tci", 6144, nullptr, 1, &tciTaskH, 0);
-  xTaskCreatePinnedToCore(consoleTask, "console", 4096, nullptr, 1, &conTaskH, 0);
+  xTaskCreatePinnedToCore(consoleTask, "console", 5120, nullptr, 1, &conTaskH, 0);   // 4096 left under 700 bytes spare
   xTaskCreatePinnedToCore(spotTask, "spots", lowMem() ? 7168 : 12288, nullptr, 1, &spotTaskH, 0);
   uint32_t t1 = millis();
   while (wifiConfigured() && WiFi.status() != WL_CONNECTED && millis() - t1 < 8000) delay(100);
 }
 
 void coreLoop() {
+  static bool wasCw = false;                      // leaving CW: the CW decoder goes off
+  bool cw = isCwMode();
+  if (wasCw && !cw && cwOn) { cwOn = false; updateIqWanted(); scopeReset = true; dCtl = true; }
+  wasCw = cw;
   static uint32_t memAt = 0;
   if (millis() - memAt > 60000) { memAt = millis(); memReport("running"); }
   pollSerialCmd();

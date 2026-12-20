@@ -26,7 +26,7 @@ void drawTiles() {
   tft.fillRect(0, TILE_Y, W, TILE_H, BG);
   const ::Page& pg = curPages()[pageIdx];
   for (int i = 0; i < 4; i++) {
-    int id = pg.ids[i];
+    int id = pageCtl(pg, i);
     if (id < 0) { int x = tileX(i); tft.drawRoundRect(x, TILE_Y + 6, TILE_W, TILE_H - 12, 12, EDGE); continue; }
     bool sup = ctlSupported(id), act = ctlActive(id), sel = panelCtl == id;
     CtlKind k = CTL[id].kind;
@@ -123,7 +123,7 @@ bool tilesPress(int x, int y) {
   int i = (x - 12) / (TILE_W + 12);
   if (i < 0 || i > 4) return true;
   if (i == 4) { closePanel(); scopeRedraw = true; pageIdx = (pageIdx + 1) % NPAGES; drawTiles(); return true; }
-  int id = curPages()[pageIdx].ids[i];
+  int id = pageCtl(curPages()[pageIdx], i);
   if (id < 0 || !ctlSupported(id)) return true;
   switch (CTL[id].kind) {
     case K_LEVEL: case K_OFFSET: case K_CONSOLE:

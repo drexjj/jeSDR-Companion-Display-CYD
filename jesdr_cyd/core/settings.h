@@ -44,9 +44,11 @@ struct Settings {
   bool knob = false;        // tuning knob (rotary encoder) on
   int8_t knA = KNOB_A, knB = KNOB_B, knSw = KNOB_SW;   // its pins (-1 = none)
   uint8_t knDiv = 0;        // encoder steps per click: index into KNOB_DIV
+  uint8_t usbDiv = 2;       // Tab5 USB knob: key reports per click (many knobs send two)
   bool knRev = false;       // turn the other way
   bool audio = false;       // radio audio both ways over jeSDR's web interface (Tab5)
-  uint8_t vol = 5;          // speaker volume, 0..10
+  uint8_t vol = 50;         // speaker volume in the voice and CW modes, 0..100 %
+  uint8_t volDig = 25;      // speaker volume in the data modes (FT8, RTTY, PSK, JS8 ...): often louder
   String webPass;           // jeSDR's web password (WEBPASS), if it asks for one
   String ftm[4];            // FT8/FT4/FT2 macros, "LABEL|text"
   float cal[6];             // raw -> landscape: lx = c0*rx + c1*ry + c2, ly = c3*rx + c4*ry + c5
@@ -77,6 +79,8 @@ volatile uint32_t wifiEvtAt = 0;            // last Wi-Fi event of any kind
 volatile bool wifiEvtSeen = false;
 int wifiKicks = 0;
 bool wifiStuck = false;
+volatile float spkGain = 1.0f;         // the speaker gain the audio player uses (Tab5)
+volatile bool audioHold = false;       // set while an update downloads: the audio link steps aside
 bool webAudioUp();
 bool webAudioPlaying();
 bool webAudioKeyed();
@@ -125,9 +129,11 @@ void loadSettings() {
   S.knB       = prefs.getChar("knB", KNOB_B);
   S.knSw      = prefs.getChar("knS", KNOB_SW);
   S.knDiv     = min((int)prefs.getUChar("knDiv", 0), 2);
+  S.usbDiv    = constrain((int)prefs.getUChar("usbDiv", 2), 1, 3);
   S.knRev     = prefs.getBool("knRev", false);
   S.audio     = prefs.getBool("audio", false);
-  S.vol       = min((int)prefs.getUChar("vol", 5), 10);
+  S.vol       = min((int)prefs.getUChar("spk", min((int)prefs.getUChar("vol", 5), 10) * 10), 100);
+  S.volDig    = min((int)prefs.getUChar("spkd", 25), 100);
   S.webPass   = prefs.getString("wpass", "");
   S.calValid = prefs.getBytes("cal", S.cal, sizeof(S.cal)) == sizeof(S.cal);
   for (int i = 0; i < 4; i++) {
@@ -176,9 +182,11 @@ void saveSettings() {
   prefs.putChar("knB", S.knB);
   prefs.putChar("knS", S.knSw);
   prefs.putUChar("knDiv", S.knDiv);
+  prefs.putUChar("usbDiv", S.usbDiv);
   prefs.putBool("knRev", S.knRev);
   prefs.putBool("audio", S.audio);
-  prefs.putUChar("vol", S.vol);
+  prefs.putUChar("spk", S.vol);
+  prefs.putUChar("spkd", S.volDig);
   prefs.putString("wpass", S.webPass);
   for (int i = 0; i < 4; i++) {
     char k[6];

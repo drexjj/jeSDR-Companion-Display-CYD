@@ -199,6 +199,45 @@ void addRow() {
   wfc.pushImage(0, 0, W, 1, (const lgfx::swap565_t*)line);
 }
 
+// ---- decoded CW along the bottom of the waterfall (CW DEC on), like the CYD's strip ----
+// Tap it to zero-beat the signal being decoded.
+const int CW_H = 56;
+int cwStripY() { return SC_Y + SC_H - CW_H; }
+uint32_t cwShownCount = 0xFFFFFFFF;
+bool cwShownLock = false;
+int cwShownWpm = -1;
+
+void drawCwStripT5(bool force) {
+  if (!cwOn) return;
+  uint32_t total = cwOutCount;
+  bool lock = cwLocked;
+  int wpm = cwWpm();
+  if (!force && total == cwShownCount && lock == cwShownLock && (!lock || wpm == cwShownWpm)) return;
+  cwShownCount = total; cwShownLock = lock; cwShownWpm = wpm;
+  const int y = cwStripY();
+  tft.startWrite();
+  tft.fillRect(0, y, W, CW_H, PANEL);
+  tft.drawFastHLine(0, y, W, EDGE);
+  char lbl[20];
+  if (lock) snprintf(lbl, sizeof lbl, "CW %d WPM", wpm); else strcpy(lbl, "CW  --");
+  tft.setFont(&fonts::FreeSansBold12pt7b);
+  tft.setTextDatum(middle_left);
+  tft.setTextColor(lock ? AMBER : DIM, PANEL);
+  tft.drawString(lbl, 16, y + CW_H / 2);
+  const int tx = 180;                             // the text, newest on the right
+  tft.setFont(&fonts::FreeMonoBold18pt7b);
+  int cw = tft.textWidth("M");
+  int n = cw > 0 ? (W - tx - 16) / cw : 40;
+  if (n > 63) n = 63;
+  if ((uint32_t)n > total) n = (int)total;
+  char t[64];
+  for (int k = 0; k < n; k++) t[k] = cwOut[(total - n + k) % sizeof(cwOut)];
+  t[n] = 0;
+  tft.setTextColor(TEXT, PANEL);
+  tft.drawString(t, tx, y + CW_H / 2 + 2);
+  tft.endWrite();
+}
+
 bool scopeLive() {
   if (!S.wf) return false;
   if (DEMO_MODE) return true;
@@ -232,23 +271,32 @@ bool scopePoll() {
     if (millis() - last >= WF_LINE_MS) { last = millis(); demoRowT5(); got = true; }
   } else if (fftPending) { buildRow(); got = true; }
   if (got) addRow();
+  static bool cwWas = false;
+  bool force = false;
+  if (cwOn != cwWas) { cwWas = cwOn; scopeRedraw = true; }   // the strip came or went
   if (got || moved || !wasLive || scopeRedraw) {
+    force = scopeRedraw || !wasLive;
     scopeRedraw = false;
     drawSpectrum();
     spc.pushSprite(0, SC_Y);
-    wfc.pushSprite(0, WF_Y);
+    if (cwOn) {                                   // the waterfall above the CW strip
+      tft.setClipRect(0, WF_Y, W, WF_H - CW_H);
+      wfc.pushSprite(0, WF_Y);
+      tft.clearClipRect();
+    } else wfc.pushSprite(0, WF_Y);
   }
+  drawCwStripT5(force);
   wasLive = true;
   return got;
 }
 
 // ---- touch on the scope: tap to tune there, drag sideways to tune by the drag ----
 bool scDown = false, scDrag = false;
-int scX0 = 0;
+int scX0 = 0, scY0 = 0;
 uint32_t scF0 = 0, scSentAt = 0;
 bool inScope(int y) { return y >= SC_Y && y < SC_Y + SC_H; }
 
-void scopePress(int x) { scDown = true; scDrag = false; scX0 = x; scF0 = rig.freq; }
+void scopePress(int x, int y) { scDown = true; scDrag = false; scX0 = x; scY0 = y; scF0 = rig.freq; }
 void scopeMove(int x) {
   if (!scDown || locked) return;
   if (!scDrag && abs(x - scX0) > 14) scDrag = true;
@@ -258,6 +306,7 @@ void scopeMove(int x) {
   setFreq((uint32_t)((f + 5) / 10 * 10));
 }
 void scopeRelease(int x) {
+  if (scDown && !scDrag && cwOn && scY0 >= cwStripY()) { if (!locked) zeroBeat(); scDown = false; return; }   // the CW strip
   if (scDown && !scDrag && !locked && scopeLive()) {
     int64_t f = (int64_t)rig.freq + (int64_t)((x - W / 2) * pxHz());
     setFreq((uint32_t)((f + 5) / 10 * 10));

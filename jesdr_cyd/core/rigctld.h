@@ -102,8 +102,17 @@ void setFreq(uint32_t f) {
 
 void consoleQueue(const char* s);
 
+// The mode the operator just picked. jeSDR can switch RADE straight back to USB when a TCI
+// client is connected (its TCI side calls RADE "usb"), so the console task sends it again.
+char modeWant[10] = "";
+uint32_t modeWantAt = 0;
+uint8_t modeRetries = 0;
+
 void setMode(const char* m) {
   if (DEMO_MODE || consoleOk) {                   // jeSDR console: every mode, FT8 included
+    strncpy(modeWant, m, sizeof modeWant - 1);
+    modeWantAt = millis();
+    modeRetries = 0;
     strncpy(jmode, m, sizeof jmode - 1);          // optimistic; the next "?MODE" confirms
     char cmd[24];
     snprintf(cmd, sizeof cmd, "mode %s", m);
