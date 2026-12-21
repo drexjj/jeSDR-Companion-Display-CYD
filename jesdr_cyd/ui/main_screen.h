@@ -402,7 +402,7 @@ void drawCtlRow() {
     }
     bool sup = ctlSupported(id), act = ctlActive(id), sel = panelCtl == id;
     CtlKind k = CTL[id].kind;
-    uint16_t onCol = (k == K_FUNC || k == K_TCIFUNC || k == K_LOCAL || k == K_ACTION) ? C_GREEN : C_AMBER;
+    uint16_t onCol = (k == K_FUNC || k == K_TCIFUNC || k == K_LOCAL || k == K_ACTION || k == K_CYCLE || k == K_CONFLAG) ? C_GREEN : C_AMBER;
     uint16_t fill = sel ? C_PASS : C_PANEL;
     uint16_t edge = sel ? C_ACCENT : (act ? onCol : C_EDGE);
     drawTileBox(i, y, h, CTL[id].label, edge, fill);

@@ -11,9 +11,13 @@ const Page* curPages() { return isCwMode() ? PAGES_CW : (isDigMode() ? PAGES_DIG
 bool isFtxMode() { const char* m = curMode(); return !strcmp(m, "FT8") || !strcmp(m, "FT4") || !strcmp(m, "FT2"); }
 // The control in tile i of a page. The FT8 decodes tile is only there in FT8, FT4 and FT2: in
 // the other data modes AGC takes its place on the RX page, elsewhere its tile is left empty.
+// CESSB only in USB and LSB (the only modes jeSDR applies it to), no MACRO tile in RADE (FreeDV).
 int pageCtl(const Page& pg, int i) {
   int id = pg.ids[i];
+  const char* m = curMode();
   if (id == C_FT8 && !isFtxMode()) return &pg == &PAGES_DIG[0] ? C_AGC : -1;
+  if (id == C_CESSB && strcmp(m, "USB") && strcmp(m, "LSB")) return -1;
+  if (id == C_MACRO && !strcmp(m, "RADE")) return -1;
   return id;
 }
 
@@ -76,8 +80,8 @@ bool ctlSupported(int id) {
   if (c.kind == K_FILTER && isJeOnlyMode(curMode())) return false;
   if (DEMO_MODE) return true;
   switch (c.kind) {
-    case K_LEVEL: case K_AGC:      return rigHas(rigLevels, c.name);
-    case K_CONSOLE:                return consoleOk;
+    case K_LEVEL: case K_AGC: case K_CYCLE: return rigHas(rigLevels, c.name);
+    case K_CONSOLE: case K_CONFLAG: return consoleOk;
     case K_FUNC:                   return rigHas(rigFuncs, c.name);
     case K_TCIFUNC: case K_OFFSET: return tciUp;
     default:                       return true;
@@ -107,9 +111,12 @@ String ctlValue(int id, bool longForm) {
       if (!c.known) return "--";
       if (c.isFloat) return String((int)lroundf(c.value * 100)) + "%";
       return String((int)lroundf(c.value)) + (longForm ? c.unit : "");
-    case K_FUNC: case K_TCIFUNC: case K_SPLIT:
+    case K_FUNC: case K_TCIFUNC: case K_SPLIT: case K_CONFLAG:
       if (!c.known) return "--";
       return c.on ? "ON" : "OFF";
+    case K_CYCLE:
+      if (!c.known) return "--";
+      return c.value < 0.5f ? String("OFF") : String((int)lroundf(c.value));
     case K_AGC:
       return c.known ? agcName((int)c.value) : "--";
     case K_FILTER:
@@ -145,7 +152,8 @@ bool ctlActive(int id) {
   const Ctl& c = CTL[id];
   if (c.kind == K_LOCAL)  return cwOn;
   if (c.kind == K_ACTION) return (id == C_FT8 && ft8Unseen) || (id == C_ZERO && cwOn && cwLocked);
-  return (c.kind == K_FUNC || c.kind == K_TCIFUNC || c.kind == K_SPLIT || c.kind == K_OFFSET) && c.known && c.on;
+  return (c.kind == K_FUNC || c.kind == K_TCIFUNC || c.kind == K_SPLIT || c.kind == K_OFFSET ||
+          c.kind == K_CYCLE || c.kind == K_CONFLAG) && c.known && c.on;
 }
 
 void ctlSendLevel(int id) {
@@ -260,6 +268,12 @@ void ctlRead(int id) {
       if (rigQuery(cmd, r, 1) != RIG_OK) return;
       c.on = r[0].toInt() != 0;
       break;
+    case K_CYCLE:                                 // "0.50": half of the way to max
+      snprintf(cmd, sizeof cmd, "l %s", c.name);
+      if (rigQuery(cmd, r, 1) != RIG_OK) return;
+      c.value = lroundf(r[0].toFloat() * c.maxV);
+      c.on = c.value > 0;
+      break;
     case K_SPLIT:
       if (rigQuery("s", r, 2) != RIG_OK) return;
       c.on = r[0].toInt() != 0;
@@ -302,7 +316,7 @@ void pollNextCtl() {
   for (int tries = 0; tries < n; tries++) {
     int id = list[rr++ % n];
     CtlKind k = CTL[id].kind;
-    if (k != K_LEVEL && k != K_FUNC && k != K_AGC && k != K_SPLIT) continue;
+    if (k != K_LEVEL && k != K_FUNC && k != K_AGC && k != K_SPLIT && k != K_CYCLE) continue;
     if (!ctlSupported(id)) continue;
     if (id == C_VOL && volIsSpeaker()) continue;   // the speaker is ours, nothing to read
     if (id == panelCtl && millis() - panelTouched < 1500) continue;   // don't fight the user
@@ -315,7 +329,8 @@ void demoControls() {
   for (int i = 0; i < C_COUNT; i++) CTL[i].known = true;
   CTL[C_VOL].value = 0.6f;  CTL[C_IFG].value = 60;  CTL[C_AGC].value = 5;
   CTL[C_SQL].value = 0.0f;  CTL[C_DRIVE].value = 0.8f; CTL[C_MIC].value = 0.5f;
-  CTL[C_WPM].value = 20;    CTL[C_NR].on = true;
+  CTL[C_WPM].value = 20;    CTL[C_NR].value = 5; CTL[C_NR].on = true;
+  CTL[C_CESSB].on = true;
 }
 
 // A tap on a control that switches or steps something in the radio (everything but the
@@ -359,6 +374,18 @@ void ctlToggle(int id) {
       c.on = !c.on; c.known = true;
       rigSet(c.on ? "S 1 VFOB" : "S 0 VFOA");
       if (!c.on) { splitTxHz = 0; splitFromSpot = false; }
+      break;
+    case K_CYCLE:                                   // NR: 0 (OFF), 1 ... 10, then OFF again
+      c.value = c.value >= c.maxV - 0.5f ? 0 : lroundf(c.value) + 1;
+      c.on = c.value > 0; c.known = true;
+      snprintf(cmd, sizeof cmd, "L %s %.2f", c.name, c.value / c.maxV);
+      rigSet(cmd);
+      break;
+    case K_CONFLAG:                                 // CESSB on / off, by the jeSDR console
+      c.on = !c.on; c.known = true;
+      conFlagAt = millis();
+      snprintf(cmd, sizeof cmd, "%s %s", c.name, c.on ? "ON" : "OFF");
+      consoleQueue(cmd);
       break;
     case K_LOCAL:                                   // CW decoder on / off
       cwOn = !cwOn;

@@ -139,6 +139,7 @@ void fetchMacros() {
 // "status" reply then has a line "supply 13.82 V  2.10 A (INA260)". Written by the console task.
 volatile float supplyV = 0, supplyA = 0;
 volatile bool supplyOk = false, supplyDirty = false;
+volatile int cessbSeen = -1;                    // jeSDR's CESSB setting from "?CESSB": 1 on, 0 off
 
 bool consolePoll(const char* text, char* modeLine, int ml, char* ifLine, int il) {
   modeLine[0] = ifLine[0] = 0;
@@ -157,6 +158,7 @@ bool consolePoll(const char* text, char* modeLine, int ml, char* ifLine, int il)
     l.trim();
     if (!strncasecmp(l.c_str(), "MODE ", 5)) { strncpy(modeLine, l.c_str(), ml - 1); modeLine[ml - 1] = 0; }
     else if (!strncasecmp(l.c_str(), "IF ", 3)) { strncpy(ifLine, l.c_str(), il - 1); ifLine[il - 1] = 0; }
+    else if (!strncasecmp(l.c_str(), "CESSB ", 6)) cessbSeen = strncasecmp(l.c_str() + 6, "ON", 2) == 0 ? 1 : 0;
     else if (!strncasecmp(l.c_str(), "supply ", 7)) {
       float v, a;
       if (sscanf(l.c_str() + 7, "%f V %f A", &v, &a) == 2) {
@@ -198,13 +200,17 @@ void consoleTask(void*) {
     int ifSet = conIfPending;
     conIfPending = -1;
     if (ifSet >= 0) o += snprintf(text + o, sizeof text - o, "IF %d\n", ifSet);
-    snprintf(text + o, sizeof text - o, "status\n?MODE\n?IF\n");   // status: the INA260 supply line
+    snprintf(text + o, sizeof text - o, "status\n?CESSB\n?MODE\n?IF\n");   // status: the INA260 supply line
     char line[64], ifl[32];
     if (consolePoll(text, line, sizeof line, ifl, sizeof ifl)) {
       if (ifl[0] && millis() - conIfAt > 2500) {  // "IF 60"
         int v = atoi(ifl + 3);
         Ctl& g = CTL[C_IFG];
         if (!g.known || (int)g.value != v) { g.value = v; g.known = true; ctlTciDirty = true; }
+      }
+      if (cessbSeen >= 0 && millis() - conFlagAt > 3000) {   // CESSB, unless just switched here
+        Ctl& cb = CTL[C_CESSB];
+        if (!cb.known || cb.on != (cessbSeen == 1)) { cb.on = cessbSeen == 1; cb.known = true; ctlTciDirty = true; }
       }
       char m[10];
       const char* v = line + 4;

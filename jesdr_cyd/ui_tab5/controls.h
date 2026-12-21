@@ -30,7 +30,7 @@ void drawTiles() {
     if (id < 0) { int x = tileX(i); tft.drawRoundRect(x, TILE_Y + 6, TILE_W, TILE_H - 12, 12, EDGE); continue; }
     bool sup = ctlSupported(id), act = ctlActive(id), sel = panelCtl == id;
     CtlKind k = CTL[id].kind;
-    uint16_t on = (k == K_FUNC || k == K_TCIFUNC || k == K_LOCAL || k == K_ACTION) ? GREEN : AMBER;
+    uint16_t on = (k == K_FUNC || k == K_TCIFUNC || k == K_LOCAL || k == K_ACTION || k == K_CYCLE || k == K_CONFLAG) ? GREEN : AMBER;
     drawTile(i, CTL[id].label, ctlValue(id, false).c_str(), sel ? ACCENT : (act ? on : EDGE),
              sel ? EDGE : PANEL, !sup ? EDGE : (act ? on : TEXT));
   }

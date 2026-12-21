@@ -61,6 +61,7 @@ bool tciConnect();
 void tciTask(void*);
 bool isCwMode();
 bool isFtxMode();
+void consoleQueue(const char* s);
 struct Page;
 int pageCtl(const Page& pg, int i);
 bool isDigMode();

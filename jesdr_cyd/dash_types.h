@@ -30,7 +30,9 @@ enum CtlKind {
   K_OFFSET,    // TCI rit_/xit_ offset + enable    adjust panel
   K_LOCAL,     // display-side toggle (CW decoder) tap toggles
   K_ACTION,    // opens a screen (FT8 decode list, macros)
-  K_CONSOLE    // jeSDR console setting (?NAME / NAME value)  adjust panel
+  K_CONSOLE,   // jeSDR console setting (?NAME / NAME value)  adjust panel
+  K_CYCLE,     // Hamlib level shown as 0..max steps (NR 0-10)  tap steps up, wrapping to OFF
+  K_CONFLAG    // jeSDR console ON/OFF setting (?NAME / name ON|OFF)  tap toggles
 };
 
 struct Ctl {

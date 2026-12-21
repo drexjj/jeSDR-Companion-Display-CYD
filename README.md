@@ -221,12 +221,14 @@ Notes on the new boards:
 ### Operator controls
 Tap **PAGE** to move between pages of four controls. In CW and CWR, a CW page replaces VFO
 and comes second. Every mode ends with a **MORE** page: MEMORY · SPOTS · HEARD, plus FT8 or MACRO.
+The FT8 tile only appears in FT8, FT4 and FT2 (in the other data modes AGC takes its place), CESSB
+only in USB and LSB, and there is no MACRO tile in RADE (FreeDV).
 
 | Page | Controls |
 |---|---|
 | Mode | Pages |
 |---|---|
-| Voice (USB/LSB/AM/FM) | RX: VOL · IF GAIN · AGC · FILTER, DSP: NR · NB · NOTCH · SQL, TX: **MACRO** · DRIVE · MIC · COMP, VFO: SPLIT · RIT · XIT · MON |
+| Voice (USB/LSB/AM/FM) | RX: VOL · IF GAIN · AGC · FILTER, DSP: NR · NB · NOTCH · SQL, TX: DRIVE · MIC · COMP · CESSB, VFO: SPLIT · RIT · XIT · MON, MORE: MEMORY · SPOTS · HEARD · **MACRO** |
 | CW / CWR | RX: **MACRO** · VOL · IF GAIN · FILTER, CW: CW DEC · WPM · RIT · MON, DSP: NR · NB · NOTCH · AGC, TX: DRIVE · COMP · XIT · SPLIT |
 | Digital (FT8, RTTY, PSK...) | RX: FT8 · **MACRO** · VOL · IF GAIN, DSP, TX, VFO: SPLIT · RIT · XIT · AGC |
 
@@ -234,8 +236,11 @@ What a tap does depends on the control:
 - **MACRO**: opens the full-screen macros for the current mode (see Macros below).
 - **FT8**: opens the decode list. The tile shows the number of decodes and turns green when new ones arrive.
 - **CW DEC**: turns the CW decoder on or off. While it is on, the tile shows the decoded speed.
-- **On/off controls** (NR, NB, NOTCH, COMP, MON, SPLIT): a tap toggles them. The tile turns green
-  (or amber for SPLIT) when on.
+- **On/off controls** (NB, NOTCH, COMP, MON, SPLIT, CESSB): a tap toggles them. The tile turns green
+  (or amber for SPLIT) when on. CESSB (controlled-envelope SSB, for more average power on USB and
+  LSB) is switched through jeSDR's console.
+- **NR**: each tap raises the noise reduction one step, 1 to 10, then back to OFF. The tile shows
+  the level, green while NR is on.
 - **Cycling controls**: AGC steps through FAST → MED → SLOW → OFF. FILTER steps through bandwidth
   presets for the current mode.
 - **Levels** (VOL, IF GAIN, SQL, DRIVE, MIC, WPM). IF GAIN is read and set through jeSDR's console (`IF`, 0-100), the others through Hamlib: a tap opens an adjust panel over the waterfall.

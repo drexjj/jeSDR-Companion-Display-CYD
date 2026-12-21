@@ -69,13 +69,14 @@ uint32_t peakAt = 0;
 
 bool dHeader = true, dSub = true, dMeter = true, dScope = true, dTiles = true;
 bool dCtl = true, dPanel = false, scopeRepaint = false;
+uint32_t conFlagAt = 0;          // when CESSB (a console ON/OFF setting) was last switched here
 
 // ============================================================================
 // Operator controls: data
 // ============================================================================
 enum CtlId { C_VOL, C_IFG, C_AGC, C_FILTER, C_NR, C_NB, C_NOTCH, C_SQL, C_DRIVE,
              C_MIC, C_COMP, C_MON, C_SPLIT, C_RIT, C_XIT, C_WPM, C_CWDEC, C_FT8, C_MACRO, C_ZERO, C_HEARD,
-             C_MEM, C_SPOTS, C_COUNT };
+             C_MEM, C_SPOTS, C_CESSB, C_COUNT };
 
 Ctl CTL[C_COUNT] = {
   //  label     kind       name             min    max    step   unit
@@ -83,7 +84,7 @@ Ctl CTL[C_COUNT] = {
   {"IF GAIN", K_CONSOLE, "IF",            0,     100,   5,     "", false, false, 0, false, 0},
   {"AGC",     K_AGC,     "AGC",           0,     0,     0,     "", false, false, 0, false, 0},
   {"FILTER",  K_FILTER,  "",              0,     0,     0,     "", false, false, 0, false, 0},
-  {"NR",      K_FUNC,    "NR",            0,     0,     0,     "", false, false, 0, false, 0},
+  {"NR",      K_CYCLE,   "NR",            0,     10,    1,     "", false, false, 0, false, 0},
   {"NB",      K_FUNC,    "NB",            0,     0,     0,     "", false, false, 0, false, 0},
   {"NOTCH",   K_TCIFUNC, "rx_anf_enable", 0,     0,     0,     "", false, false, 0, false, 0},
   {"SQL",     K_LEVEL,   "SQL",           0,     1,     0.05f, "%", false, false, 0, false, 0},
@@ -102,6 +103,7 @@ Ctl CTL[C_COUNT] = {
   {"HEARD",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"MEMORY",  K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"SPOTS",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
+  {"CESSB",   K_CONFLAG, "CESSB",         0,     0,     0,     "",     false, false, 0, false, 0},
 };
 
 // control pages; the CW set is used in CW / CWR
@@ -109,9 +111,9 @@ Ctl CTL[C_COUNT] = {
 const Page PAGES_STD[] = {
   {"RX",  {C_VOL, C_IFG, C_AGC, C_FILTER}},
   {"DSP", {C_NR, C_NB, C_NOTCH, C_SQL}},
-  {"TX",  {C_MACRO, C_DRIVE, C_MIC, C_COMP}},
+  {"TX",  {C_DRIVE, C_MIC, C_COMP, C_CESSB}},
   {"VFO", {C_SPLIT, C_RIT, C_XIT, C_MON}},
-  {"MORE", {C_MEM, C_SPOTS, C_HEARD, C_FT8}},
+  {"MORE", {C_MEM, C_SPOTS, C_HEARD, C_MACRO}},
 };
 const Page PAGES_CW[] = {
   {"RX",  {C_MACRO, C_VOL, C_IFG, C_FILTER}},
