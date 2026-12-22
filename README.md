@@ -60,6 +60,9 @@ The Tab5 runs its own screen, built for its 5" display, on M5Stack's own librari
   to the next tuning step; holding it locks the VFO, on knobs that report how long they're held. On
   the FT8 decodes and macros pages it sets the speaker volume. The status line shows KNOB when one
   is found.
+- **Wired knob (KY-040):** wire it to the ExtPort1 terminal block on the side: CLK to G49, DT to
+  G50, SW to G1, + to 3V3 and GND to GND (never to 5V or HVIN). Then turn it on in the web page's
+  Tuning knob section, where the pins can be changed. It works like the USB knob.
 - **USB mouse:** a wired mouse or a wireless one's receiver (such as Logitech Unifying) on the USB-A
   port brings up a pointer. The left button is a finger: tap, hold and drag as on the screen. The
   wheel turns like the knob (tunes, or adjusts the open control), the right button moves to the

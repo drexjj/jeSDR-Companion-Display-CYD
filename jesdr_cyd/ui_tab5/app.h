@@ -517,7 +517,98 @@ void startCalibration() {}                    // capacitive: nothing to calibrat
 void uiWaterfallReset() { t5::specInit = false; }
 uint8_t brightLevel() { return (uint8_t)(BRIGHT_PCT[S.bright] * 255 / 100); }
 void wakeScreen() { t5::lastTouchAt = millis(); t5::dimmedNow = false; M5.Display.setBrightness(brightLevel()); }
-void knobBegin() {}                           // no knob on the Tab5
+// ---- a KY-040 (or similar) rotary encoder on the side ExtPort1 terminal block ----
+// Default pins: A (CLK) G49, B (DT) G50, button (SW) G1; + to 3V3, GND to GND. Switched on, and
+// the pins changed, on the web page (Tuning knob). It works like the USB knob: turn to tune or
+// adjust the open control, press for the next tuning step, hold to lock the VFO.
+const uint8_t KNOB_DIV[] = {4, 2, 1};           // encoder steps per click: full, half, quarter-step
+volatile int32_t knobRaw = 0;
+volatile uint8_t knobAB = 0;
+int8_t knobPinA = -1, knobPinB = -1, knobPinSw = -1;
+bool knobOn = false;
+
+void IRAM_ATTR knobIsr() {
+  static const int8_t T[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
+  uint8_t ab = (uint8_t)((digitalRead(knobPinA) << 1) | digitalRead(knobPinB));
+  knobAB = (uint8_t)(((knobAB << 2) | ab) & 0x0F);
+  knobRaw += T[knobAB];
+}
+
+// Is this ESP32-P4 GPIO free on the Tab5? (M5Stack's pin map: the radio link, I2C, audio, RS485,
+// microSD, display, camera, USB and serial pins are taken.)
+bool knobPinFree(int p, char* why, int cap) {
+  if (p < 0) { snprintf(why, cap, "pin not set"); return false; }
+  if (p > 54) { snprintf(why, cap, "GPIO %d doesn't exist", p); return false; }
+  static const int8_t USED[] = {8, 9, 10, 11, 12, 13, 14, 15,          // the ESP32-C6 (Wi-Fi)
+                                20, 21, 34,                            // RS485
+                                22, 23,                                // backlight, touch interrupt
+                                24, 25,                                // USB
+                                26, 27, 28, 29, 30,                    // audio
+                                31, 32,                                // internal I2C
+                                35, 36, 37, 38,                        // boot strap, camera, serial
+                                39, 40, 41, 42, 43, 44};               // microSD
+  for (int8_t u : USED) if (u == p) { snprintf(why, cap, "GPIO %d is used inside the Tab5", p); return false; }
+  return true;
+}
+
+void knobEnd() {
+  if (knobOn) { detachInterrupt(knobPinA); detachInterrupt(knobPinB); }
+  knobOn = false;
+}
+
+void knobBegin() {
+  knobEnd();
+  knobMsg[0] = 0;
+  if (!S.knob) return;
+  char why[48];
+  int pins[3] = {S.knA, S.knB, S.knSw};
+  for (int i = 0; i < 3; i++) {
+    if (i == 2 && pins[i] < 0) continue;          // the push button is optional
+    if (!knobPinFree(pins[i], why, sizeof why)) { snprintf(knobMsg, sizeof knobMsg, "%s: %s", i == 0 ? "A" : (i == 1 ? "B" : "button"), why); return; }
+    for (int j = 0; j < i; j++) if (pins[j] == pins[i]) { snprintf(knobMsg, sizeof knobMsg, "GPIO %d is set twice", pins[i]); return; }
+  }
+  knobPinA = S.knA; knobPinB = S.knB; knobPinSw = S.knSw;
+  pinMode(knobPinA, INPUT_PULLUP);
+  pinMode(knobPinB, INPUT_PULLUP);
+  if (knobPinSw >= 0) pinMode(knobPinSw, INPUT_PULLUP);
+  knobAB = (uint8_t)((digitalRead(knobPinA) << 1) | digitalRead(knobPinB));
+  knobRaw = 0;
+  attachInterrupt(knobPinA, knobIsr, CHANGE);
+  attachInterrupt(knobPinB, knobIsr, CHANGE);
+  knobOn = true;
+  snprintf(knobMsg, sizeof knobMsg, "on: A %d, B %d, button %d", knobPinA, knobPinB, knobPinSw);
+  Serial.printf("[knob] %s\n", knobMsg);
+}
+
+namespace t5 {
+void knobPollT5() {
+  if (!knobOn) return;
+  int div = KNOB_DIV[S.knDiv];
+  noInterrupts();
+  int32_t raw = knobRaw;
+  int32_t clicks = raw / div;
+  knobRaw = raw - clicks * div;
+  interrupts();
+  if (S.knRev) clicks = -clicks;
+  if (clicks) {
+    lastTouchAt = millis();
+    if (dimmedNow) wakeScreen();                  // the first turn only wakes the screen
+    else knobTurn(clicks);
+  }
+  if (knobPinSw < 0) return;                      // the button: short press = next step, hold = LOCK
+  static bool down = false, held = false;
+  static uint32_t changedAt = 0, downAt = 0;
+  bool now = digitalRead(knobPinSw) == LOW;
+  uint32_t t = millis();
+  if (now != down && t - changedAt > 30) {
+    changedAt = t;
+    down = now;
+    if (down) { downAt = t; held = false; lastTouchAt = t; if (dimmedNow) { wakeScreen(); held = true; } }
+    else if (!held) knobNextStep();
+  }
+  if (down && !held && t - downAt > 700) { held = true; knobLock(); }
+}
+}  // namespace t5
 void updateLed() { dSub = true; }             // the status dot stands in for an LED
 
 
@@ -638,6 +729,7 @@ void uiLoopInner() {
   if (millis() - dimAt > 1000) { dimAt = millis(); t5::dimPollT5(); }
   if (volSaveAt && millis() - volSaveAt > 2000) { volSaveAt = 0; saveSettings(); }
   t5::usbKnobPoll();
+  t5::knobPollT5();
   if (otaDirty) { otaDirty = false; if (t5::page == t5::PG_SETUP) t5::drawSetup(); }
   if (relayoutDirty) { relayoutDirty = false; if (t5::page == t5::PG_MAIN) t5::dirty = true; }
   if (t5::page != t5::PG_MAIN) {               // SETUP, the Wi-Fi list or the keyboard

@@ -329,6 +329,10 @@
   #define HAL_LH          720
   #define TOUCH_CAL_REQUIRED 0
   #define HAL_AUDIO_TAB5  1         // ES8388 speaker + ES7210 microphones (web_audio.h)
+  // Tuning knob (KY-040) on the side ExtPort1 terminal block: CLK G49, DT G50, SW G1, + to 3V3
+  #define KNOB_A          49
+  #define KNOB_B          50
+  #define KNOB_SW         1
 #endif
 
 // ----------------------------------------------------------------------------------------
