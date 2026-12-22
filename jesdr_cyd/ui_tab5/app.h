@@ -702,6 +702,9 @@ void uiSetup(uint32_t maint) {
 #ifdef ESP_PLATFORM
   uk::begin();                                 // the USB-A port: a volume knob
 #endif
+#ifdef ESP_PLATFORM
+  if (!maint) knobBegin();                     // a wired KY-040, if it is switched on
+#endif
   if (!DEMO_MODE) {
     splash(wifiConfigured() ? ("Connecting to " + S.ssid).c_str() : "Wi-Fi is not set up yet");
     coreStartNetwork();
