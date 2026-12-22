@@ -435,10 +435,17 @@ void halPanelPush(const uint16_t* fb, int y0, int y1) {
   }
 }
 
-// touch is part of the ST77922: I2C 38/39 at 0x55, reset 48
+// touch is part of the ST77922: I2C 38/39 at 0x55, reset 48, interrupt 47
 static bool qtDown = false;
 static int qtX = 0, qtY = 0;
 static uint32_t qtLast = 0;
+// The interrupt line tells when the finger lifts: some of these chips keep the last report
+// marked valid after the finger has gone, so the registers alone can leave a touch stuck down.
+static volatile uint32_t qtIntAt = 0, qtIntCount = 0;
+// The report block must be read whole (7 bytes for each of the chip's touch points, 5 on this
+// board) on every poll: reading only the first point leaves the chip stuck on its first report.
+static uint8_t qtMaxPts = 5;
+static void IRAM_ATTR qtIsr() { qtIntAt = millis(); qtIntCount++; }
 
 static bool qtRead(uint16_t reg, uint8_t* buf, size_t n) {
   uint8_t r[2] = {(uint8_t)(reg >> 8), (uint8_t)reg};
@@ -452,14 +459,25 @@ void halTouchPanelBegin() {
   digitalWrite(48, HIGH); delay(100);
   uint8_t st = 0xFF;
   for (int i = 0; i < 50 && (st & 0x0F); i++) { if (!qtRead(0x0001, &st, 1)) break; delay(10); }
+  uint8_t mx = 0;
+  if (qtRead(0x0009, &mx, 1) && mx >= 1 && mx <= 10) qtMaxPts = mx;
+  Serial.printf("[tp] ST77922 touch: %d points\n", qtMaxPts);
+  pinMode(47, INPUT_PULLUP);
+  attachInterrupt(47, qtIsr, FALLING);
 }
 
 bool halTouchPanelRaw(int& x, int& y) {
-  uint8_t info = 0;
-  if (qtRead(0x0010, &info, 1) && (info & 0x08)) {
-    uint8_t p[7] = {0};
-    if (qtRead(0x0014, p, 7)) {
-      qtDown = (p[0] & 0x80) != 0;
+  static int logPresses = 0, logLines = 0;       // the first presses, byte by byte, to the log
+  uint8_t info = 0, blk[70] = {0};
+  const uint8_t* p = blk;                         // the slot used (the first valid one)
+  bool okInfo = qtRead(0x0010, &info, 1), fresh = false;
+  bool wasDown = qtDown;
+  if (okInfo && (info & 0x08)) {
+    if (qtRead(0x0014, blk, 7 * qtMaxPts)) {      // every slot, in one transfer
+      fresh = true;
+      qtDown = false;
+      for (int i = 0; i < qtMaxPts; i++)
+        if (blk[7 * i] & 0x80) { p = blk + 7 * i; qtDown = true; break; }
       if (qtDown) {
         qtX = ((p[0] & 0x3F) << 8) | p[1];
         qtY = ((p[2] & 0x3F) << 8) | p[3];
@@ -468,6 +486,17 @@ bool halTouchPanelRaw(int& x, int& y) {
     }
   } else if (qtDown && millis() - qtLast > 120) {
     qtDown = false;                       // no fresh report for a while: lifted
+  }
+  // The interrupt line, once it has shown it signals: down only while it is low or has
+  // pulsed in the last 80 ms
+  bool intLow = digitalRead(47) == LOW;
+  if (qtDown && qtIntCount >= 3 && !intLow && millis() - qtIntAt > 80) qtDown = false;
+  if (qtDown && !wasDown) { logPresses++; logLines = 0; }
+  if (logPresses <= 3 && (qtDown || wasDown) && logLines < 30) {
+    logLines++;
+    Serial.printf("[tp] info %02x%s rpt %02x %02x %02x %02x %02x %02x %02x int %s (%lu edges, last %lu ms ago) -> %s\n",
+                  info, okInfo ? "" : "(fail)", p[0], p[1], p[2], p[3], p[4], p[5], p[6], intLow ? "low" : "high",
+                  (unsigned long)qtIntCount, (unsigned long)(millis() - qtIntAt), qtDown ? (fresh ? "down" : "down (held)") : "up");
   }
   if (!qtDown) return false;
   x = qtX; y = qtY;
