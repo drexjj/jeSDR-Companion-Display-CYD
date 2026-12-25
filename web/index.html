@@ -187,6 +187,16 @@
   .box { background: var(--panel); border: 1px solid var(--edge); border-radius: 14px; padding: 22px; }
   .box ol { margin: 8px 0 0; padding-left: 20px; color: var(--steel); }
   .box li { margin: 7px 0; }
+  .box p { color: var(--steel); margin: 8px 0 0; }
+  .box h3 small { font-weight: 500; color: var(--dim); font-size: .8em; }
+  .man { display: grid; grid-template-columns: repeat(2, 1fr); gap: 24px; margin-top: 26px; }
+  @media (max-width: 820px) { .man { grid-template-columns: 1fr; } }
+  .keys { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: .95em; }
+  .keys td { padding: 6px 8px; border-top: 1px solid var(--edge); vertical-align: top; color: var(--steel); }
+  .keys td:first-child { white-space: nowrap; width: 1%; }
+  kbd { font: 600 .85em var(--mono); background: var(--bg2); border: 1px solid var(--edge); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; color: var(--text); }
+  .pins { font: .9em var(--mono); color: var(--text); }
+  .tip { margin-top: 18px; color: var(--dim); font-size: .95em; }
   code { font: 13px var(--mono); background: #0b0f14; border: 1px solid var(--edge); border-radius: 5px; padding: 1px 6px; color: var(--silver); }
 
   /* thanks & support */
@@ -232,6 +242,7 @@
       <a href="#tour">Tour</a>
       <a href="#tab5">Tab5</a>
       <a href="#hardware">Get the hardware</a>
+      <a href="#peripherals">Peripherals</a>
       <a href="https://github.com/drexjj/jeSDR-Companion-Display-CYD">GitHub</a>
       <a href="#support">Support</a>
       <a class="cta" href="#install">Install</a>
@@ -292,10 +303,10 @@
         <h3>CW decoder</h3><p>Copies CW on the display itself, adapting to the sender from 8 to 50 WPM, with the text along the waterfall.</p></div>
       <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg></div>
         <h3>One-tap macros</h3><p>Your CW and RTTY/PSK macros, FT8 controls with four macros of your own, and the voice keyer, behind a big red STOP.</p></div>
-      <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0"/><path d="M5 13a10 10 0 0 1 14 0"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><circle cx="12" cy="20" r="1"/></svg></div>
-        <h3>Set up anywhere</h3><p>Pick Wi-Fi from a scan, change every setting from your phone's browser, and install new versions over Wi-Fi.</p></div>
+      <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/><path d="M9 8h6"/></svg></div>
+        <h3>jeSDR's logbook</h3><p>Log a contact in a few taps, straight from a decode or a spot. See who's new, browse, search, edit and delete, all in jeSDR's own log.</p></div>
       <div class="feat reveal"><div class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="12" rx="2"/><path d="M9 21h6M12 17v4"/><path d="M8 11l2 2 4-4"/></svg></div>
-        <h3>Your way</h3><p>24 memory channels, a tap-to-tune spot list, band and mode pickers, keypad entry, four rotations and screenshots.</p></div>
+        <h3>Your way</h3><p>24 memory channels, a tap-to-tune spot list, keypad entry, four rotations, setup from your phone's browser and updates over Wi-Fi.</p></div>
     </div>
   </div>
 </section>
@@ -327,15 +338,88 @@
         <div class="t5-thumbs" id="t5thumbs"></div>
       </div>
       <ul class="t5-list reveal">
-        <li><b>Listen and talk</b><span>jeSDR's receive audio plays on the Tab5's speaker or headphone jack, with its own level for the data modes. Hold TALK to transmit from its microphones.</span></li>
+        <li><b>Made for the digital modes</b><span>In FT8, FT4, FT2, RTTY, PSK, JTTY and JS8 the waterfall becomes a strip and the screen goes to the mode: band activity and a QSO box with CQ, ANSWER, LOG and HALT, or the received text with a line to type into, SEND, STOP and the macros. Tap the strip to move the transmit offset.</span></li>
+        <li><b>Listen and talk</b><span>jeSDR's receive audio plays on the Tab5's speaker or headphone jack, with its own level for the data modes. Hold PTT to transmit from its microphones.</span></li>
         <li><b>A waterfall worth looking at</b><span>Full width, with peak hold and the band plan. Tap a signal to tune, or drag sideways to tune by hand. With CW DEC on, the decoded text runs along the bottom.</span></li>
         <li><b>Set up on the screen</b><span>Pick Wi-Fi from a scan and type with a full keyboard that has a period key for addresses like sbitx.local. No calibration needed.</span></li>
-        <li><b>Everything from the small screens</b><span>FT8 decodes, spots, macros, 24 memories, conditions with the grey line, and the who-heard-me map.</span></li>
-        <li><b>A knob or a mouse</b><span>Plug a USB volume knob into the USB-A port to tune and set levels, or a mouse to point and click, its wheel tuning like the knob.</span></li>
-        <li><b>Made for the shack</b><span>Battery gauge and power off, night theme, dimming, VFO lock, a tap on any digit to set the tuning step, direct frequency entry, the solar flux on its own button, either landscape orientation, and updates over Wi-Fi.</span></li>
+        <li><b>Everything from the small screens</b><span>FT8 decodes, spots, macros, 24 memories, jeSDR's logbook, conditions with the grey line, and the who-heard-me map.</span></li>
+        <li><b>A knob, a keyboard or a mouse</b><span>Plug a USB volume knob into the USB-A port to tune and set levels, a keyboard to type and tune with shortcuts, or a mouse to point and click. A KY-040 knob wires to ExtPort1. <a href="#peripherals">How to connect them</a>.</span></li>
+        <li><b>Made for the shack</b><span>Battery gauge and power off, night theme, dimming, VFO lock, a tap on any digit to set the tuning step, direct frequency entry, a LOG button for jeSDR's logbook, the solar flux on the CONDITIONS tile, either landscape orientation, and updates over Wi-Fi.</span></li>
       </ul>
     </div>
     <p class="t5-note reveal">The main, CW decoder, FT8 decodes, spots, conditions and night screens were captured from a Tab5 on the air. The others are from the Tab5 firmware in demo mode, at its full 1280x720.</p>
+  </div>
+</section>
+
+<section id="peripherals" style="background:var(--bg2)">
+  <div class="wrap">
+    <div class="kicker reveal">Manual</div>
+    <h2 class="reveal">Knobs, keyboards <span class="grad">and other add-ons.</span></h2>
+    <p class="lead reveal">Every board takes a tuning knob. The M5Stack Tab5 also takes a USB knob, keyboard or mouse on its USB-A port, and headphones on its jack.
+      Here's how to connect each one and what it does.</p>
+    <div class="man">
+      <div class="box reveal"><h3>Tuning knob (KY-040) <small>all boards</small></h3>
+        <p>A rotary encoder with a push button, such as a KY-040 module.</p>
+        <ol>
+          <li><b>Wire it.</b> On the 2.8" CYDs and the JC2432W328C: <span class="pins">CLK → GPIO 35, DT → GPIO 22</span> (connector P3) and <span class="pins">SW → GPIO 27</span> (CN1), <span class="pins">+ → 3.3 V</span>, <span class="pins">GND → GND</span>.
+            On the Tab5: the ExtPort1 terminal block on the side, <span class="pins">CLK → G49, DT → G50, SW → G1, + → 3V3, GND → GND</span>. Never connect + to 5 V.</li>
+          <li><b>Turn it on</b> in SETUP &gt; Tuning knob (on the Tab5 the page also sets the pins), or in the display's web page under Tuning knob.</li>
+          <li><b>Use it.</b> Turn to tune by the tuning step (a fast spin takes bigger strides), or to adjust the control whose panel is open. Press for the next tuning step, hold to lock the VFO.</li>
+        </ol>
+        <p class="tip">One click moves two or four steps? Lower "Steps per click". Turns the wrong way? Tick "Reverse". Other boards: pick spare GPIOs on the web page; the display refuses pins its screen or touch use. GPIO 34-39 have no pull-up, which KY-040 modules provide.</p>
+      </div>
+      <div class="box reveal"><h3>USB volume knob <small>Tab5</small></h3>
+        <p>A USB "volume controller" knob such as the AIMOS AM-U001, which sends Volume Up, Volume Down and Mute like a keyboard's media keys.</p>
+        <ol>
+          <li>Plug it into the Tab5's <b>USB-A</b> port. The status line shows <b>KNOB</b>.</li>
+          <li>Turn to tune, or to adjust the open control. On the FT8 decodes and macros pages it sets the speaker volume.</li>
+          <li>Press for the next tuning step; hold (on knobs that report it) to lock the VFO.</li>
+        </ol>
+        <p class="tip">Many knobs send two reports per click. If one click moves two steps, set SETUP &gt; USB knob to 2 reports a step (the default).</p>
+      </div>
+      <div class="box reveal"><h3>USB keyboard <small>Tab5</small></h3>
+        <p>A wired keyboard, or a wireless one's receiver, on the USB-A port. The status line shows <b>KEYBOARD</b>. It types into every text box: <kbd>Enter</kbd> is OK, <kbd>Esc</kbd> goes back, <kbd>Backspace</kbd> deletes.</p>
+        <table class="keys">
+          <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Tune by the step, or adjust the open control (<kbd>Shift</kbd>: ten steps)</td></tr>
+          <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Bigger or smaller tuning step</td></tr>
+          <tr><td><kbd>PgUp</kbd> <kbd>PgDn</kbd></td><td>Next band up or down</td></tr>
+          <tr><td><kbd>1</kbd>…<kbd>9</kbd></td><td>Type a frequency: <kbd>Enter</kbd> takes 100 and up as kHz, below that as MHz (14074 or 14.074), or end with <kbd>K</kbd> or <kbd>M</kbd></td></tr>
+          <tr><td><kbd>B</kbd> <kbd>M</kbd></td><td>Band, mode</td></tr>
+          <tr><td><kbd>L</kbd></td><td>Log a contact: type the call, <kbd>Tab</kbd> to the next box, <kbd>Enter</kbd> twice to log it</td></tr>
+          <tr><td><kbd>S</kbd> <kbd>D</kbd> <kbd>C</kbd> <kbd>H</kbd></td><td>Spots, FT8 decodes, conditions, who heard me</td></tr>
+          <tr><td><kbd>F</kbd> <kbd>K</kbd></td><td>Frequency keypad, VFO lock</td></tr>
+          <tr><td><kbd>Tab</kbd> <kbd>Esc</kbd></td><td>Next control page; back</td></tr>
+          <tr><td>RTTY, PSK, JTTY, JS8</td><td>Typing goes to the message line: <kbd>Enter</kbd> sends it, <kbd>F1</kbd>…<kbd>F8</kbd> send the macros, and <kbd>Ctrl</kbd> + a letter works as the letter above</td></tr>
+        </table>
+        <p class="tip">Arrows, page keys and Backspace repeat while held. The keys follow the US layout.</p>
+      </div>
+      <div class="box reveal"><h3>USB mouse <small>Tab5</small></h3>
+        <p>A wired mouse or a wireless one's receiver (such as Logitech Unifying) on the USB-A port brings up a pointer. The status line shows <b>MOUSE</b>.</p>
+        <ol>
+          <li><b>Left button</b> works like a finger: tap, hold and drag.</li>
+          <li><b>Wheel</b> tunes, or adjusts the open control, like the knob.</li>
+          <li><b>Right button</b> moves to the next tuning step; <b>middle button</b> locks the VFO.</li>
+        </ol>
+        <p class="tip">The pointer hides after 20 seconds still and never shows in screenshots. The USB-A port takes one device at a time: a keyboard with a touchpad, or one receiver for a keyboard and mouse, gives you both.</p>
+      </div>
+      <div class="box reveal"><h3>Speaker, headphones and Bluetooth <small>Tab5</small></h3>
+        <ol>
+          <li><b>Speaker</b> is on from the start (SETUP &gt; Speaker). The receive audio plays on the Tab5's speaker; the SPKR tile, the title bar's − and + on the decodes and macros pages, or the knob set the level, with its own level for the data modes.</li>
+          <li><b>Headphones</b>: plug them into the 3.5 mm jack.</li>
+          <li><b>A Bluetooth speaker or headset</b>: the Tab5 has no Bluetooth audio of its own, so plug a small Bluetooth transmitter into the headphone jack and pair it with the speaker or headset.</li>
+          <li><b>Transmit</b>: hold <b>PTT</b> to transmit from the Tab5's microphones (voice modes, with the band and SWR guards).</li>
+        </ol>
+        <p class="tip">If jeSDR has a web password (WEBPASS), enter it on the display's web page so the speaker and the logbook can sign in.</p>
+      </div>
+      <div class="box reveal"><h3>Power and battery <small>Tab5</small></h3>
+        <ol>
+          <li>Run it from USB-C, or from the Tab5's battery to take it anywhere in the shack.</li>
+          <li>The status line shows the battery (<b>CHG</b> while charging). Tap it, or open SETUP &gt; Power, for the voltage and current and the Power off and Restart buttons. Power off works on battery; USB power keeps the Tab5 on.</li>
+          <li>With an INA260 on the radio, the status line also shows the radio's supply voltage and current.</li>
+        </ol>
+        <p class="tip">Dimming (SETUP &gt; Dim after) saves the battery; the first touch, key or turn of the knob only wakes the screen.</p>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -407,7 +491,7 @@
         <span class="tag pop">Bigger screens</span>
         <h3>3.5" to 7" and the Tab5</h3>
         <p>Room for a much taller waterfall. Big panels show the interface at twice the size, easy to read from the operating chair.
-          The M5Stack Tab5 also brings the radio's audio from jeSDR to its speaker or headphones, has a PTT button for its microphones, and takes a USB knob or mouse. <a href="#tab5">See the Tab5 screens</a>.</p>
+          The M5Stack Tab5 also brings the radio's audio from jeSDR to its speaker or headphones, has a PTT button for its microphones, and takes a USB knob, keyboard or mouse. <a href="#tab5">See the Tab5 screens</a>.</p>
         <div class="spec">Elecrow CrowPanel <b>Advance</b> 7.0" (ESP32-S3, 800x480)<br>M5Stack Tab5 (ESP32-P4, 5" 1280x720): radio audio and PTT<br>Freenove ESP32-S3 2.8" / 3.5" · Sunton 3.2" / 3.5"</div>
         <ul class="buy">
           <li><a href="https://www.elecrow.com/crowpanel-advance-7-0-hmi-esp32-ai-display-800x480-artificial-intelligent-ips-touch-screen-support-meshtastic-and-arduino-lvgl-micropython.html" target="_blank" rel="noopener">Elecrow: CrowPanel Advance 7.0" <small>ESP32-S3 version</small></a></li>
@@ -611,7 +695,7 @@
 
   // ---- Tab5 gallery ----
   const T5 = [
-    ["main",    "Main screen", "Band, mode, SETUP and TALK on top, the frequency, the S-meter, a full-width spectrum and waterfall, the control tiles and the tuning row."],
+    ["main",    "Main screen", "Band, mode, SETUP and PTT on top, the frequency, the S-meter, a full-width spectrum and waterfall, the control tiles and the tuning row."],
     ["cw",      "CW decoder", "With CW DEC on, the speed and the decoded text run along the bottom of the waterfall. Tap the strip to zero-beat."],
     ["dec",     "FT8 decodes", "Decodes as they arrive, with distance and bearing. Tap one, then ANSWER, or call CQ. HALT stops at once. SPKR - and + set the volume without leaving the page."],
     ["panel",   "Speaker volume", "The VOL tile becomes SPKR and sets the Tab5's own speaker, with a separate level for the data modes. Every level opens a big adjuster, which a USB knob or mouse wheel turns too."],

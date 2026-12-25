@@ -81,8 +81,8 @@ input[type=checkbox]{width:auto;justify-self:start}
   <div class=hint>Dimming: the first touch only wakes the screen; transmitting wakes it too. Night theme turns the
   whole display red. Solar data comes from hamqsl.com every 30 minutes; tap the clock to see it.</div>
   <div id=audiobox style="display:none">
-  <h2 style="margin-top:20px">Radio audio</h2>
-  <label>Radio audio<input id=audio type=checkbox></label>
+  <h2 style="margin-top:20px">Speaker</h2>
+  <label>Speaker<input id=audio type=checkbox></label>
   <label>Speaker volume<select id=vol></select></label>
   <label>Speaker volume, data modes<select id=vold></select></label>
   <label>jeSDR web password<input id=wpass type=password placeholder="only if jeSDR asks (WEBPASS)" autocomplete=off></label>

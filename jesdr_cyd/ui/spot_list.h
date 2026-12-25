@@ -7,6 +7,7 @@
 const int SPL_BOT_H = 34, SPL_ROW_H = 20;
 int splPage = 0;
 bool splByAge = false;
+bool splLog = false;                          // LOG pressed: the next tapped spot opens the log form
 uint32_t splGen = 0, splDrawn = 0;
 Spot* const splRows = spotScratch;          // shared with the spectrum labels
 int splN = 0;
@@ -16,6 +17,13 @@ int splPerPage() { return max(1, (L.H - TITLE_H - SPL_BOT_H - 6) / SPL_ROW_H); }
 Rect splBtn(int k) {                          // prev, next
   int w = L.portrait ? 56 : 70;
   Rect r = {(int16_t)(k ? L.W - w - 2 : 2), (int16_t)(L.H - SPL_BOT_H), (int16_t)w, (int16_t)(SPL_BOT_H - 2)};
+  return r;
+}
+
+Rect splLogBtn() {                            // LOG, left of NEXT
+  Rect n = splBtn(1);
+  int w = L.portrait ? 48 : 56;
+  Rect r = {(int16_t)(n.x - w - 4), n.y, (int16_t)w, n.h};
   return r;
 }
 
@@ -63,6 +71,8 @@ void drawSpotList() {
     tft.drawString(f, 4, cy, 2);
     tft.setTextColor(spotColor(sp.src), bg);
     tft.drawString(sp.call, wide ? 76 : 66, cy, 2);
+    uint16_t wcol = workedColor(sp.call);            // not worked yet: amber; not on this band: blue
+    if (wcol) tft.fillRect(wide ? 72 : 62, y + 3, 2, SPL_ROW_H - 6, wcol);
     char extra[24];
     bool dup = sp.mode[0] && !strncasecmp(sp.info, sp.mode, strlen(sp.mode));   // "FT8 -12dB" already says FT8
     if (dup) snprintf(extra, sizeof extra, "%s", sp.info);
@@ -87,16 +97,27 @@ void drawSpotList() {
     tft.setTextColor(en ? C_ACCENT : C_EDGE, C_PANEL);
     tft.drawString(k ? "NEXT" : "PREV", b.x + b.w / 2, b.y + b.h / 2, 2);
   }
+  Rect lb = splLogBtn();
+  tft.fillRoundRect(lb.x, lb.y, lb.w, lb.h, 5, splLog ? C_GREEN : C_PANEL);
+  tft.drawRoundRect(lb.x, lb.y, lb.w, lb.h, 5, C_GREEN);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(splLog ? C_BG : C_GREEN, splLog ? C_GREEN : C_PANEL);
+  tft.drawString("LOG", lb.x + lb.w / 2, lb.y + lb.h / 2, 2);
   char t[48];
-  snprintf(t, sizeof t, "%d spots   page %d/%d", splN, splPage + 1, pages);
-  tft.setTextColor(C_DIM, C_BG);
-  tft.drawString(t, L.W / 2, L.H - SPL_BOT_H / 2 - 1, 1);
+  if (splLog) snprintf(t, sizeof t, L.W >= 300 ? "tap a spot to log" : "tap a spot");
+  else if (L.W >= 300) snprintf(t, sizeof t, "%d spots  %d/%d", splN, splPage + 1, pages);
+  else snprintf(t, sizeof t, "%d/%d", splPage + 1, pages);
+  tft.setTextColor(splLog ? C_GREEN : C_DIM, C_BG);
+  int sx0 = splBtn(0).x + splBtn(0).w + 2, sx1 = lb.x - 2;
+  tft.fillRect(sx0, L.H - SPL_BOT_H, sx1 - sx0, SPL_BOT_H, C_BG);
+  tft.drawString(fitText(t, sx1 - sx0 - 4, 1), (sx0 + sx1) / 2, L.H - SPL_BOT_H / 2 - 1, 1);
 }
 
 void showSpotList() {
   screen = SCR_SPOTS;
   panelCtl = -1;
   splPage = 0;
+  splLog = false;
   drawSpotList();
 }
 
@@ -117,6 +138,7 @@ void onSpotListPress(int x, int y) {
     else if (x > L.W - 72) { splByAge = !splByAge; splPage = 0; drawSpotList(); }
     return;
   }
+  if (inRect(x, y, splLogBtn())) { splLog = !splLog; drawSpotList(); return; }
   for (int k = 0; k < 2; k++) {
     if (!inRect(x, y, splBtn(k))) continue;
     int per = splPerPage(), pages = max(1, (splN + per - 1) / per);
@@ -126,8 +148,10 @@ void onSpotListPress(int x, int y) {
     return;
   }
   int r = (y - TITLE_H - 4) / SPL_ROW_H, i = splPage * splPerPage() + r;
-  if (r < 0 || r >= splPerPage() || i >= splN || locked) return;
+  if (r < 0 || r >= splPerPage() || i >= splN) return;
   const Spot& sp = splRows[i];
+  if (splLog) { splLog = false; logFromSpot(sp); return; }
+  if (locked) return;
   tuneToSpot(sp.hz, sp.txHz);
   const char* m = spotModeFor(sp);
   if (m && strcmp(m, curMode())) setMode(m);

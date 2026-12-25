@@ -70,9 +70,13 @@ bool hitSpk(int x, int y) {                     // true if the tap was on - or +
 }
 
 // ---------------- keyboard ----------------
-enum KbFor { KB_PASS, KB_SSID, KB_HOST, KB_DXCALL, KB_RST, KB_FTM };
+enum KbFor { KB_PASS, KB_SSID, KB_HOST, KB_DXCALL, KB_RST, KB_FTM, KB_LOGF, KB_LOGQ, KB_KNPIN, KB_MYCALL, KB_MYGRID, KB_DGTX };
+void dgKbDone(bool ok, const String& t);       // ui_tab5/digi.h: the digital modes' message line
+void drawKnobT5(); void knobPinDone(const String& t);   // the Tuning knob page, below
+void logKbDone(KbFor f, const String& t);       // ui_tab5/logbook.h
 KbFor kbFor = KB_PASS;
 String kbText, kbPrompt, kbSsid;
+bool kbFresh = false;                    // opened from the USB keyboard: the first key typed replaces the text
 int kbLayer = 0;                         // 0 lower, 1 upper, 2 symbols
 const int KB_Y = 250, KEY_H = 88, KEY_GAP = 8;
 const char* KB_ROWS[3][4] = {
@@ -143,7 +147,7 @@ void drawKeys() {
 
 void showKeys(KbFor f, const String& prompt, const String& start) {
   page = PG_KEYS;
-  kbFor = f; kbPrompt = prompt; kbText = start; kbLayer = 0;
+  kbFor = f; kbPrompt = prompt; kbText = start; kbLayer = 0; kbFresh = false;
   tft.startWrite();
   tft.fillScreen(BG);
   drawTitle("Enter text", nullptr);
@@ -173,9 +177,18 @@ void kbDone() {
     case KB_HOST:
       if (kbText.length()) { S.host = kbText; saveSettings(); startNetwork(); }
       break;
+    case KB_MYCALL:
+      if (cleanCall(kbText).length() >= 3) setMyCall(kbText);
+      break;
+    case KB_MYGRID:
+      if (gridValid(cleanGrid(kbText))) setMyGrid(kbText);
+      break;
     case KB_DXCALL: dxCall = kbText; dxCall.toUpperCase(); drawMacrosT5(); return;
     case KB_RST:    if (kbText.length()) dxRst = kbText; drawMacrosT5(); return;
     case KB_FTM:    S.ftm[ftEditIdx] = kbText; saveSettings(); drawMacrosT5(); return;
+    case KB_LOGF: case KB_LOGQ: logKbDone(kbFor, kbText); return;
+    case KB_KNPIN:  knobPinDone(kbText); return;
+    case KB_DGTX:   dgKbDone(true, kbText); return;
   }
   drawSetup();
 }
@@ -183,7 +196,12 @@ void kbDone() {
 void onKeysPress(int x, int y) {
   if (hitBack(x, y)) {
     kbSsid = "";
-    if (kbFor == KB_DXCALL || kbFor == KB_RST || kbFor == KB_FTM) drawMacrosT5(); else drawSetup();
+    if (kbFor == KB_DXCALL || kbFor == KB_RST || kbFor == KB_FTM) drawMacrosT5();
+    else if (kbFor == KB_LOGF) drawLogFormT5();
+    else if (kbFor == KB_LOGQ) drawLogListT5();
+    else if (kbFor == KB_KNPIN) drawKnobT5();
+    else if (kbFor == KB_DGTX) dgKbDone(false, kbText);
+    else drawSetup();
     return;
   }
   for (int i = 0; i < nKeys; i++) {
@@ -286,9 +304,9 @@ void onWifiPress(int x, int y) {
 }
 
 // ---------------- SETUP: the CYD's settings, two columns of six, a page of twelve ----------------
-enum Row { SR_WIFI, SR_HOST, SR_ROT, SR_WF, SR_SPAN, SR_IQINV, SR_PEAK, SR_WFBLK, SR_WFCON, SR_BPLAN,
+enum Row { SR_WIFI, SR_HOST, SR_MYCALL, SR_MYGRID, SR_ROT, SR_WF, SR_SPAN, SR_IQINV, SR_PEAK, SR_WFBLK, SR_WFCON, SR_BPLAN,
            SR_UNITS, SR_POTA, SR_CLUSTER, SR_SWRMAX, SR_BGUARD, SR_BRIGHT, SR_DIM, SR_NIGHT, SR_SOLAR,
-           SR_AUDIO, SR_VOL, SR_KNOB, SR_FW, SR_POWER, SR_RESET, SR_COUNT };
+           SR_AUDIO, SR_VOL, SR_WKNOB, SR_KNOB, SR_FW, SR_POWER, SR_RESET, SR_COUNT };
 const int SR_PER_COL = 6, SR_PER_PAGE = 12, SR_PAGES = (SR_COUNT + SR_PER_PAGE - 1) / SR_PER_PAGE;
 const int CELL_W = (W - 48) / 2, CELL_H = 88;
 int setupPg = 0;
@@ -300,10 +318,10 @@ R cellR(int i) {                          // i: row index on this page
 }
 
 const char* rowName(int r) {
-  static const char* N[SR_COUNT] = {"Wi-Fi network", "jeSDR address", "Rotation", "Waterfall", "Span", "Flip IQ",
+  static const char* N[SR_COUNT] = {"Wi-Fi network", "jeSDR address", "My call", "My grid", "Rotation", "Waterfall", "Span", "Flip IQ",
     "Peak hold", "Waterfall black level", "Waterfall contrast", "Band plan", "Distance", "POTA spots",
     "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data",
-    "Radio audio", "Speaker volume", "USB knob", "Firmware", "Power", "Reset settings"};
+    "Speaker", "Speaker volume", "Tuning knob", "USB knob", "Firmware", "Power", "Reset settings"};
   return N[r];
 }
 
@@ -315,6 +333,13 @@ String rowValue(int r, uint16_t& col) {
       if (WiFi.status() == WL_CONNECTED) { col = GREEN; return S.ssid + "  " + WiFi.localIP().toString(); }
       col = AMBER; return S.ssid + "  (connecting)";
     case SR_HOST:   return S.host;
+    case SR_MYCALL:
+      if (!myCall[0]) { col = AMBER; return macrosLoaded ? "not set: tap to enter" : "--"; }
+      return myCall;
+    case SR_MYGRID:
+      if (!myGrid[0]) { col = AMBER; return macrosLoaded ? "not set: tap to enter" : "--"; }
+      if (!gridValid(myGrid)) col = AMBER;
+      return myGrid;
     case SR_ROT:    return S.rot == 1 ? "Landscape" : "Landscape flipped";
     case SR_WF:     return S.wf ? "On" : "Off";
     case SR_SPAN:   return String(SPANS[S.spanIdx] / 1000) + " kHz";
@@ -345,6 +370,10 @@ String rowValue(int r, uint16_t& col) {
       col = webAudioPlaying() ? GREEN : AMBER;
       return String("On  (") + webAudioStatus() + ")";
     case SR_VOL:    return String(S.vol) + "%,  data modes " + String(S.volDig) + "%";
+    case SR_WKNOB:
+      if (!S.knob) { col = DIM; return "Off (a KY-040 on ExtPort1)"; }
+      if (strncmp(knobMsg, "on:", 3)) col = AMBER;
+      return knobMsg[0] ? String(knobMsg) : String("On");
     case SR_KNOB:   return S.usbDiv == 1 ? "1 step a report" : String(S.usbDiv) + " reports a step (tap if it jumps or lags)";
     case SR_FW:
       if (otaState == OTA_AVAIL) { col = GREEN; return String("v") + otaRemote + (fwArmed && millis() - fwArmed < 5000 ? ": tap again" : ": tap to install"); }
@@ -387,7 +416,7 @@ void drawSetup() {
   tft.setFont(&fonts::FreeSans12pt7b);
   tft.setTextDatum(bottom_center);
   tft.setTextColor(DIM, BG);
-  tft.drawString("Call sign, spot and cluster hosts, macros and settings backup are on the display's web page.", W / 2, H - 8);
+  tft.drawString("Spot and cluster hosts, macros and settings backup are on the display's web page.", W / 2, H - 8);
   tft.endWrite();
 }
 
@@ -401,6 +430,8 @@ void onSetupPress(int x, int y) {
     switch (r) {
       case SR_WIFI:    scanWifi(); return;
       case SR_HOST:    showKeys(KB_HOST, "jeSDR's address (IP or host name)", S.host); return;
+      case SR_MYCALL:  showKeys(KB_MYCALL, "Your call sign (jeSDR's MYCALL: the log, macros and FT8 use it)", myCall); return;
+      case SR_MYGRID:  showKeys(KB_MYGRID, "Your grid square, 4 or 6 characters (e.g. EN52 or EN52wa)", myGrid); return;
       case SR_ROT:
         S.rot = S.rot == 1 ? 3 : 1;
         M5.Display.setRotation(S.rot);
@@ -429,6 +460,7 @@ void onSetupPress(int x, int y) {
       case SR_SOLAR:   S.solar = !S.solar; if (S.solar) solarWant = true; break;
       case SR_AUDIO:   S.audio = !S.audio; if (S.audio) webAudioBegin(); break;
       case SR_VOL:     spkVol() = spkVol() >= 100 ? 0 : (spkVol() + 10) / 10 * 10; spkApply(); break;
+      case SR_WKNOB:   drawKnobT5(); return;
       case SR_KNOB:    S.usbDiv = S.usbDiv >= 3 ? 1 : S.usbDiv + 1; break;
       case SR_FW:
         if (otaState == OTA_CHECKING || otaState == OTA_RUNNING) break;
@@ -445,6 +477,105 @@ void onSetupPress(int x, int y) {
     }
     saveSettings();
     tft.startWrite(); drawSetupCell(r); tft.endWrite();
+    return;
+  }
+}
+
+// ---- Tuning knob: a KY-040 (or similar) rotary encoder wired to ExtPort1 ----
+enum KnobRow { KR_ON, KR_A, KR_B, KR_SW, KR_DIV, KR_REV, KR_COUNT };
+int knobPinRow = KR_A;                     // the pin the keypad is filling
+
+String knobRowValue(int r, uint16_t& col) {
+  col = TEXT;
+  auto pin = [&](int8_t p) -> String { if (p < 0) { col = DIM; return String("not connected"); } return String("GPIO ") + p; };
+  switch (r) {
+    case KR_ON:  if (!S.knob) col = DIM; return S.knob ? "On" : "Off";
+    case KR_A:   return pin(S.knA);
+    case KR_B:   return pin(S.knB);
+    case KR_SW:  return pin(S.knSw);
+    case KR_DIV: { static const char* const D[] = {"4 (most encoders)", "2", "1"}; return D[S.knDiv % 3]; }
+    case KR_REV: return S.knRev ? "On" : "Off";
+  }
+  return "";
+}
+
+void drawKnobT5() {
+  page = PG_KNOB;
+  static const char* const N[KR_COUNT] = {"Knob", "Pin A (CLK)", "Pin B (DT)", "Button (SW)", "Steps per click", "Reverse"};
+  tft.startWrite();
+  tft.fillScreen(BG);
+  drawTitle("Tuning knob", "Defaults");
+  for (int r = 0; r < KR_COUNT; r++) {
+    R c = cellR(r);
+    tft.fillRoundRect(c.x, c.y, c.w, c.h, 12, PANEL);
+    tft.drawRoundRect(c.x, c.y, c.w, c.h, 12, EDGE);
+    tft.setFont(&fonts::FreeSans12pt7b);
+    tft.setTextDatum(top_left);
+    tft.setTextColor(DIM, PANEL);
+    tft.drawString(N[r], c.x + 18, c.y + 8);
+    uint16_t col;
+    String v = knobRowValue(r, col);
+    tft.setFont(&fonts::FreeSansBold18pt7b);
+    tft.setTextDatum(bottom_left);
+    tft.setTextColor(col, PANEL);
+    tft.drawString(v.c_str(), c.x + 18, c.y + c.h - 10);
+  }
+  // the right column: what the knob is doing, and how to wire it
+  R h = cellR(SR_PER_COL);
+  int x = h.x + 6, y = h.y + 4;
+  tft.setFont(&fonts::FreeSansBold18pt7b);
+  tft.setTextDatum(top_left);
+  bool ok = !strncmp(knobMsg, "on:", 3);
+  tft.setTextColor(!S.knob ? DIM : (ok ? GREEN : AMBER), BG);
+  tft.drawString(!S.knob ? "Off" : (knobMsg[0] ? knobMsg : "starting..."), x, y);
+  static const char* const HELP[] = {
+    "A rotary encoder such as a KY-040 on the ExtPort1",
+    "terminal block: CLK to G49, DT to G50, SW to G1,",
+    "+ to 3V3 and GND to GND.",
+    "",
+    "Turn to tune, or to adjust an open control. Press for",
+    "the next tuning step, hold to lock the VFO.",
+    "",
+    "Tap a pin to change it (-1 = not connected);",
+    "Defaults puts back G49, G50 and G1.",
+    "If each click moves two or four steps, lower",
+    "\"Steps per click\". Reverse turns it the other way."};
+  tft.setFont(&fonts::FreeSans12pt7b);
+  tft.setTextColor(TEXT, BG);
+  for (unsigned i = 0; i < sizeof HELP / sizeof HELP[0]; i++) tft.drawString(HELP[i], x, y + 56 + i * 30);
+  tft.endWrite();
+}
+
+void knobApply() { saveSettings(); knobBegin(); drawKnobT5(); }
+
+void knobPinDone(const String& t) {
+  String v = t;
+  v.trim();
+  int p = v.length() ? v.toInt() : -1;
+  if (p < -1 || p > 54) p = -1;
+  if (knobPinRow == KR_A) S.knA = p; else if (knobPinRow == KR_B) S.knB = p; else S.knSw = p;
+  knobApply();
+}
+
+void onKnobPress(int x, int y) {
+  if (hitBack(x, y)) { drawSetup(); return; }
+  if (hitRight(x, y)) { S.knA = KNOB_A; S.knB = KNOB_B; S.knSw = KNOB_SW; S.knDiv = 0; S.knRev = false; knobApply(); return; }
+  for (int r = 0; r < KR_COUNT; r++) {
+    if (!inR(cellR(r), x, y)) continue;
+    switch (r) {
+      case KR_ON:  S.knob = !S.knob; break;
+      case KR_A: case KR_B: case KR_SW: {
+        knobPinRow = r;
+        int8_t cur = r == KR_A ? S.knA : (r == KR_B ? S.knB : S.knSw);
+        static const char* const P[] = {"", "Pin A (CLK): GPIO number (ExtPort1 default 49)", "Pin B (DT): GPIO number (default 50)",
+                                        "Button (SW): GPIO number (default 1, -1 = none)"};
+        showKeys(KB_KNPIN, P[r], String(cur));
+        return;
+      }
+      case KR_DIV: S.knDiv = (S.knDiv + 1) % 3; break;
+      case KR_REV: S.knRev = !S.knRev; break;
+    }
+    knobApply();
     return;
   }
 }
@@ -519,6 +650,7 @@ bool setupPress(int x, int y) {
   switch (page) {
     case PG_BAND: case PG_MODE: onSheetPress(x, y); return true;
     case PG_SETUP: onSetupPress(x, y); return true;
+    case PG_KNOB:  onKnobPress(x, y); return true;
     case PG_WIFI:  onWifiPress(x, y); return true;
     case PG_KEYS:  onKeysPress(x, y); return true;
     default:       return screensPress(x, y);

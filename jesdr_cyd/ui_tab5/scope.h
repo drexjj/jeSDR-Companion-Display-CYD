@@ -5,6 +5,8 @@
 
 namespace t5 {
 const int SC_Y = BODY_Y, SC_H = BODY_H, SPEC_H = 120, WF_Y = SC_Y + SPEC_H, WF_H = SC_H - SPEC_H;
+const int DG_WF_H = 84;                          // the digital modes' waterfall strip (ui_tab5/digi.h)
+bool digiLayout(); void digiPoll(bool force); void digiStripTap(int x); int digiTxHz();
 M5Canvas spc(&tft), wfc(&tft);
 float row[W], spec[W], pkDbT5[W];
 uint32_t pkMsT5[W];
@@ -244,14 +246,38 @@ bool scopeLive() {
   return iqLastMs && millis() - iqLastMs < 3000;
 }
 
+int scopeH() { return digiLayout() ? DG_WF_H : SC_H; }   // the digital layouts keep a strip
+
 void drawScopeIdle() {
-  tft.fillRect(0, SC_Y, W, SC_H, BG);
-  tft.drawRect(8, SC_Y + 4, W - 16, SC_H - 8, EDGE);
-  tft.setFont(&fonts::FreeSans18pt7b);
+  int h = scopeH();
+  tft.fillRect(0, SC_Y, W, h, BG);
+  tft.drawRect(8, SC_Y + 4, W - 16, h - 8, EDGE);
+  tft.setFont(h < 120 ? &fonts::FreeSans12pt7b : &fonts::FreeSans18pt7b);
   tft.setTextDatum(middle_center);
   tft.setTextColor(DIM, BG);
   tft.drawString(!S.wf ? "Waterfall is off (web page settings)" : "Waterfall: waiting for the IQ stream from jeSDR (TCI)",
-                 W / 2, SC_Y + SC_H / 2);
+                 W / 2, SC_Y + h / 2);
+}
+
+// the digital layouts' strip: the newest rows of the waterfall, the passband, the transmit offset
+void drawDigiStrip() {
+  const int h = DG_WF_H;
+  tft.setClipRect(0, SC_Y, W, h);
+  wfc.pushSprite(0, SC_Y);
+  tft.clearClipRect();
+  float ph = pxHz();
+  int lo, hi;
+  passbandHz(lo, hi);
+  int x0 = W / 2 + (int)(lo / ph), x1 = W / 2 + (int)(hi / ph);
+  tft.drawFastVLine(constrain(x0, 0, W - 1), SC_Y, h, ACCENT);
+  tft.drawFastVLine(constrain(x1, 0, W - 1), SC_Y, h, ACCENT);
+  tft.drawFastVLine(W / 2, SC_Y, h, RED);
+  int tx = digiTxHz();
+  if (tx > 0) {
+    int x = W / 2 + (int)((!strcmp(curMode(), "LSB") ? -tx : tx) / ph);
+    if (x >= 6 && x < W - 6) tft.fillTriangle(x - 7, SC_Y, x + 7, SC_Y, x, SC_Y + 10, AMBER);
+  }
+  tft.drawFastHLine(0, SC_Y + h - 1, W, EDGE);
 }
 
 // called from uiLoop(); true when it drew
@@ -259,8 +285,10 @@ bool scopePoll() {
   static bool wasLive = false, idleDrawn = false;
   bool live = scopeLive() && scopeOk;
   if (!live) {
-    if (wasLive || !idleDrawn || scopeRedraw) { drawScopeIdle(); idleDrawn = true; scopeRedraw = false; }
+    bool redraw = wasLive || !idleDrawn || scopeRedraw;
+    if (redraw) { drawScopeIdle(); idleDrawn = true; scopeRedraw = false; }
     wasLive = false;
+    digiPoll(redraw);                             // the digital panels work without the waterfall
     return false;
   }
   idleDrawn = false;
@@ -277,6 +305,12 @@ bool scopePoll() {
   if (got || moved || !wasLive || scopeRedraw) {
     force = scopeRedraw || !wasLive;
     scopeRedraw = false;
+    if (digiLayout()) {                           // a strip, and the mode's panels under it
+      drawDigiStrip();
+      digiPoll(force);
+      wasLive = true;
+      return got;
+    }
     drawSpectrum();
     spc.pushSprite(0, SC_Y);
     if (cwOn) {                                   // the waterfall above the CW strip
@@ -294,7 +328,7 @@ bool scopePoll() {
 bool scDown = false, scDrag = false;
 int scX0 = 0, scY0 = 0;
 uint32_t scF0 = 0, scSentAt = 0;
-bool inScope(int y) { return y >= SC_Y && y < SC_Y + SC_H; }
+bool inScope(int y) { return y >= SC_Y && y < SC_Y + scopeH(); }
 
 void scopePress(int x, int y) { scDown = true; scDrag = false; scX0 = x; scY0 = y; scF0 = rig.freq; }
 void scopeMove(int x) {
@@ -307,6 +341,7 @@ void scopeMove(int x) {
 }
 void scopeRelease(int x) {
   if (scDown && !scDrag && cwOn && scY0 >= cwStripY()) { if (!locked) zeroBeat(); scDown = false; return; }   // the CW strip
+  if (scDown && !scDrag && digiLayout()) { digiStripTap(x); scDown = false; return; }   // the transmit offset
   if (scDown && !scDrag && !locked && scopeLive()) {
     int64_t f = (int64_t)rig.freq + (int64_t)((x - W / 2) * pxHz());
     setFreq((uint32_t)((f + 5) / 10 * 10));

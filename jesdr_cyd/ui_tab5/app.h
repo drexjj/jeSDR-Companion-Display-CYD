@@ -19,7 +19,7 @@ const int BODY_Y = TOP_H + STAT_H + MTR_H, BODY_H = H - BODY_Y - BTN_H - TILE_H;
 uint32_t lastTouchAt = 0;                       // for dimming (ui_tab5/extras.h)
 uint32_t heardDrawnAt = 0;                      // the who-heard-me page (ui_tab5/maps.h)
 bool dimmedNow = false;
-enum UiPage { PG_MAIN, PG_SETUP, PG_WIFI, PG_KEYS, PG_BAND, PG_MODE, PG_DEC, PG_SPOTS, PG_MACROS, PG_MEM, PG_COND, PG_POWER, PG_HEARD, PG_FREQ };
+enum UiPage { PG_MAIN, PG_SETUP, PG_WIFI, PG_KEYS, PG_BAND, PG_MODE, PG_DEC, PG_SPOTS, PG_MACROS, PG_MEM, PG_COND, PG_POWER, PG_HEARD, PG_FREQ, PG_LOG, PG_LOGF, PG_KNOB };
 UiPage page = PG_MAIN;
 
 struct Btn { int x, y, w, h; const char* cap; };
@@ -27,8 +27,8 @@ const int BW = (W - 7 * 16) / 6;
 Btn btnDn  = {16,                H - BTN_H + 12, BW, BTN_H - 24, "TUNE"};
 Btn btnFrq = {16 + (BW + 16),     H - BTN_H + 12, BW, BTN_H - 24, "FREQ"};
 Btn btnUp  = {16 + 2 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "TUNE"};
-Btn btnCnd = {16 + 3 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "CONDITIONS"};
-int shownSfi = -2;                        // what the CONDITIONS button shows
+Btn btnLog = {16 + 3 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "LOG"};   // jeSDR's logbook
+int shownSfi = -2;                        // what the CONDITIONS tile shows
 Btn btnSpn = {16 + 4 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "SPAN"};
 Btn btnLck = {16 + 5 * (BW + 16), H - BTN_H + 12, BW, BTN_H - 24, "VFO"};
 
@@ -47,11 +47,16 @@ void drawDecodesT5(); void drawSpotsT5(); void drawMacrosT5(); void drawMemT5();
 bool screensPress(int x, int y);
 void onPowerPress(int x, int y); void drawPowerT5();
 void drawHeardT5(); void onHeardPress(int x, int y); void showFreqPad(); struct R; void drawWorldMapT5(const R& m);
+void drawLogFormT5(); void drawLogListT5(); void showLogForm(const char* call); void logPoll();     // ui_tab5/logbook.h
+void onLogFormPress(int x, int y); void onLogListPress(int x, int y);
+void showLogFromDecode(const Ft8Decode& d); void showLogFromSpot(const Spot& s); int drawWorkedMark(const char* call, int x, int y, uint16_t bg);
 }  // namespace t5
 #include "scope.h"
 #include "controls.h"
 #include "setup.h"
 #include "screens.h"
+#include "logbook.h"
+#include "digi.h"
 #include "extras.h"
 #include "maps.h"
 #ifdef ESP_PLATFORM
@@ -233,6 +238,147 @@ void mousePoll() {
   was = b;
 #endif
 }
+void onPress(int x, int y);                       // below: a tap anywhere
+// ---- a USB keyboard ----
+// In a text box: types, Backspace deletes, Enter is OK, Esc goes back; Tab moves on to the next
+// box of the log form. On the frequency keypad: digits and '.', Enter (kHz from 100 up, else MHz),
+// or K / M. On the main screen: Left / Right tune (or adjust the open control), Up / Down change
+// the tuning step, Page Up / Page Down change band, a digit starts a frequency, and letters open
+// pages: B band, M mode, L log, S spots, D FT8 decodes, C conditions, H who heard me, F frequency,
+// K VFO lock, Tab the next control page. Esc goes back everywhere.
+enum : uint16_t { KY_ENTER = 0x28, KY_ESC = 0x29, KY_BKSP = 0x2A, KY_TAB = 0x2B, KY_DEL = 0x4C, KY_RIGHT = 0x4F,
+                  KY_LEFT = 0x50, KY_DOWN = 0x51, KY_UP = 0x52, KY_PGUP = 0x4B, KY_PGDN = 0x4E, KY_KPENTER = 0x58 };
+
+// the character a key types (0 none), US layout
+char keyChar(uint16_t k, bool shift) {
+  if (k >= 0x04 && k <= 0x1D) return (char)((shift ? 'A' : 'a') + k - 0x04);
+  if (k >= 0x1E && k <= 0x27) { static const char N[] = "1234567890", S[] = "!@#$%^&*()"; return (shift ? S : N)[k - 0x1E]; }
+  if (k >= 0x59 && k <= 0x62) return "1234567890"[k - 0x59];          // keypad
+  switch (k) {
+    case 0x2C: return ' ';
+    case 0x2D: return shift ? '_' : '-';   case 0x2E: return shift ? '+' : '=';
+    case 0x2F: return shift ? '{' : '[';   case 0x30: return shift ? '}' : ']';
+    case 0x31: return shift ? '|' : '\\';  case 0x33: return shift ? ':' : ';';
+    case 0x34: return shift ? '"' : '\'';  case 0x35: return shift ? '~' : '`';
+    case 0x36: return shift ? '<' : ',';   case 0x37: return shift ? '>' : '.';
+    case 0x38: return shift ? '?' : '/';
+    case 0x54: return '/'; case 0x55: return '*'; case 0x56: return '-'; case 0x57: return '+'; case 0x63: return '.';
+  }
+  return 0;
+}
+
+void keyBack() { if (page != PG_MAIN) onPress(20, TITLE_H / 2); else { closePanel(); drawAll(); } }   // the Back button
+
+void freqPadKey(uint16_t k, char ch) {
+  if (k == KY_ENTER || k == KY_KPENTER || ch == 'k' || ch == 'K' || ch == 'm' || ch == 'M') {
+    if (!feT5.length()) return;
+    double v = atof(feT5.c_str());
+    bool mhz = ch == 'm' || ch == 'M' || ((ch != 'k' && ch != 'K') && (feT5.indexOf('.') >= 0 || v < 100));
+    double hz = v * (mhz ? 1e6 : 1e3);
+    if (hz >= 100000 && hz <= 60000000) { if (!locked) setFreq((uint32_t)(hz + 0.5)); drawAll(); return; }
+    feT5 = "";
+  } else if (k == KY_BKSP) { if (feT5.length()) feT5.remove(feT5.length() - 1); }
+  else if (k == KY_DEL) feT5 = "";
+  else if (ch == ',') ch = '.';
+  if ((isdigit((unsigned char)ch) || ch == '.') && feT5.length() < 10 && !(ch == '.' && feT5.indexOf('.') >= 0)) feT5 += ch;
+  tft.startWrite(); drawFreqText(); tft.endWrite();
+}
+
+void keyPress(uint16_t key, bool repeat) {
+  uint16_t k = key & 0xFF;
+  bool shift = key & 0x100, ctrl = key & 0x200;    // usb_knob.h: KM_SHIFT, KM_CTRL
+  char ch = ctrl ? 0 : keyChar(k, shift);
+  if (k == KY_ESC && !repeat) { keyBack(); return; }
+  switch (page) {
+    case PG_KEYS:                                   // a text box
+      if (k == KY_ENTER || k == KY_KPENTER) { if (!repeat) kbDone(); }
+      else if (k == KY_TAB && kbFor == KB_LOGF && !repeat) {   // the next box of the log form
+        int next = (lfField + (shift ? 7 : 1)) % 8;
+        kbDone();
+        if (page == PG_LOGF) { lfField = next; showKeys(KB_LOGF, lfFields[next].label, lfFields[next].text); kbFresh = true; }
+      } else if (k == KY_BKSP) { kbFresh = false; if (kbText.length()) kbText.remove(kbText.length() - 1); tft.startWrite(); drawKbText(); tft.endWrite(); }
+      else if (ch && kbText.length() < 64) {
+        if (kbFresh) kbText = "";                 // a box moved to with Tab: typing replaces what's there
+        kbFresh = false;
+        kbText += ch;
+        tft.startWrite(); drawKbText(); tft.endWrite();
+      }
+      return;
+    case PG_FREQ: freqPadKey(k, ch); return;
+    case PG_LOGF:                                   // typing goes into a box; Enter logs (or saves)
+      if (repeat) return;
+      if (k == KY_ENTER || k == KY_KPENTER) { onPress(botBtn(0, lf.id > 0 ? 3 : 2).x + 10, BOT_Y + 20); return; }
+      if (k == KY_TAB) { lfField = (lfField + (shift ? 7 : 1)) % 8; showKeys(KB_LOGF, lfFields[lfField].label, lfFields[lfField].text); kbFresh = true; return; }
+      if (ch && ch != ' ') {                          // typing starts the box from scratch
+        char one[2] = {ch, 0};
+        showKeys(KB_LOGF, lfFields[lfField].label, one);
+        return;
+      }
+      return;
+    case PG_LOG:
+      if (k == KY_LEFT || k == KY_PGUP) { if (logOffset > 0) logList(logOffset - LOG_PAGE); }
+      else if (k == KY_RIGHT || k == KY_PGDN) { if (logTotal > logOffset + LOG_PAGE) logList(logOffset + LOG_PAGE); }
+      else if (ch && ch != ' ' && !repeat) { char one[2] = {ch, 0}; showKeys(KB_LOGQ, "Show contacts whose call contains:", one); }
+      return;
+    case PG_MAIN: if (digiKey(k, ch, ctrl)) return; break;   // a digital text mode: typing goes to its line
+    default: return;
+  }
+  // the main screen
+  if (k == KY_LEFT || k == KY_RIGHT) { knobTurn(k == KY_RIGHT ? (shift ? 10 : 1) : (shift ? -10 : -1)); return; }
+  if (k == KY_UP || k == KY_DOWN) {                 // the tuning step, bigger or smaller
+    int i = 0;
+    while (i < NSTEPS && STEPS[i] != tuneStep) i++;
+    if (i >= NSTEPS) i = 0;
+    i = k == KY_UP ? min(i + 1, NSTEPS - 1) : max(i - 1, 0);
+    tuneStep = STEPS[i];
+    dSub = true;
+    drawFreq();
+    return;
+  }
+  if (k == KY_PGUP || k == KY_PGDN) {               // the next band up or down
+    if (locked) return;
+    int b = bandIndex(rig.freq);
+    if (b < 0) { b = 0; while (b < NBANDS - 1 && BANDS[b].def < rig.freq) b++; if (k == KY_PGDN && b > 0) b--; }
+    else b = k == KY_PGUP ? min(b + 1, NBANDS - 1) : max(b - 1, 0);
+    setFreq(bandMem[b]);
+    return;
+  }
+  if (repeat) return;
+  if (k == KY_TAB) { closePanel(); scopeRedraw = true; pageIdx = (pageIdx + 1) % NPAGES; drawTiles(); return; }
+  if (isdigit((unsigned char)ch) || ch == '.') { closePanel(); showFreqPad(); freqPadKey(k, ch); return; }
+  switch (toupper((unsigned char)(ch ? ch : keyChar(k, false)))) {   // Ctrl+letter too (the text modes type)
+    case 'B': closePanel(); showBandSheet(); return;
+    case 'M': closePanel(); showModeSheet(); return;
+    case 'L': closePanel(); showLogForm(dxCall.c_str()); return;
+    case 'S': closePanel(); drawSpotsT5(); return;
+    case 'D': closePanel(); drawDecodesT5(); return;
+    case 'C': closePanel(); if (S.solar && !solar.ok) solarWant = true; drawCondT5(); return;
+    case 'H': closePanel(); drawHeardT5(); return;
+    case 'F': closePanel(); showFreqPad(); return;
+    case 'K': knobLock(); return;
+  }
+}
+
+void keyboardPoll() {
+#ifdef ESP_PLATFORM
+  bool any = false;
+  while (uk::keyTail != uk::keyHead) {
+    uint16_t key = uk::keyQ[uk::keyTail];
+    uk::keyTail = (uk::keyTail + 1) % 32;
+    any = true;
+    if (dimmedNow) { wakeScreen(); continue; }    // the first key only wakes the screen
+    lastTouchAt = millis();
+    keyPress(key, false);
+  }
+  // a held key repeats: tuning, the step, the band, Backspace
+  static uint32_t repAt = 0;
+  uint16_t h = uk::keyHeld;
+  uint16_t hk = h & 0xFF;
+  bool rep = hk == KY_LEFT || hk == KY_RIGHT || hk == KY_UP || hk == KY_DOWN || hk == KY_BKSP || hk == KY_PGUP || hk == KY_PGDN;
+  if (any || !rep) { repAt = millis(); return; }
+  if (millis() - uk::keyHeldAt > 450 && millis() - repAt > 70) { repAt = millis(); lastTouchAt = millis(); keyPress(h, true); }
+#endif
+}
 }  // namespace t5
 namespace t5 {
 Btn btnPtt = {604, 12, 180, TOP_H - 24, "TALK"};
@@ -334,14 +480,19 @@ void drawStatus() {
     tft.setTextColor(RED, BG);
     x += tft.drawString(guardMsg, x, y + STAT_H / 2) + 30;
   }
+  if (logToastAt && millis() - logToastAt < 10000) {   // jeSDR logged an FT8 contact
+    tft.setTextColor(GREEN, BG);
+    x += tft.drawString(logToast, x, y + STAT_H / 2) + 30;
+  }
   if (S.audio) {
     tft.setTextColor(webAudioPlaying() ? GREEN : AMBER, BG);
     x += tft.drawString("AUDIO", x, y + STAT_H / 2) + 30;
   }
 #ifdef ESP_PLATFORM
   if (uk::state) {                                     // the USB knob
-    static const char* const US[] = {"", "KNOB", "USB: NO VOLUME KEYS", "USB HOST ERROR", "USB: STARTING", "MOUSE"};
-    tft.setTextColor(uk::state == 1 || uk::state == 5 ? GREEN : (uk::state == 3 ? RED : AMBER), BG);
+    static const char* const US[] = {"", "KNOB", "USB: NO VOLUME KEYS", "USB HOST ERROR", "USB: STARTING", "MOUSE",
+                                     "KEYBOARD", "KEYBOARD + MOUSE"};
+    tft.setTextColor(uk::state == 1 || uk::state >= 5 ? GREEN : (uk::state == 3 ? RED : AMBER), BG);
     x += tft.drawString(US[uk::state], x, y + STAT_H / 2) + 30;
   }
 #endif
@@ -378,7 +529,57 @@ void drawStatus() {
   }
 }
 
+// While transmitting: a power bar (0 to TX_MAX_WATTS) and an SWR bar (1 to 3) in place of the S-meter.
+bool shownPtt = false;
+void drawTxMeter() {
+  const int y = TOP_H + STAT_H, x0 = 24, bh = 26, gap = 40;
+  const int pw = (W - 300 - gap) * 3 / 5, sx = x0 + pw + gap, sw = W - 300 - pw - gap;
+  tft.fillRect(0, y, W, MTR_H, BG);
+  tft.setFont(&fonts::FreeSans9pt7b);
+  tft.setTextDatum(bottom_center);
+  // power
+  float w = rig.watts < 0 ? 0 : rig.watts;
+  tft.drawRect(x0, y + 22, pw, bh, EDGE);
+  int pf = (int)(constrain(w / (float)TX_MAX_WATTS, 0.0f, 1.0f) * (pw - 2));
+  if (pf > 0) tft.fillRect(x0 + 1, y + 23, pf, bh - 2, RED);
+  tft.setTextColor(DIM, BG);
+  for (int i = 0; i <= 4; i++) {
+    char b[8];
+    snprintf(b, sizeof b, i == 4 ? "%dW" : "%d", TX_MAX_WATTS * i / 4);
+    int lx = x0 + (pw - 1) * i / 4;
+    tft.setTextDatum(i == 0 ? bottom_left : (i == 4 ? bottom_right : bottom_center));
+    tft.drawString(b, lx, y + 20);
+  }
+  // SWR, 1 to 3 (higher fills the bar)
+  float r = rig.swr;
+  tft.drawRect(sx, y + 22, sw, bh, EDGE);
+  if (r >= 1.0f) {
+    int sf = (int)(constrain((r - 1.0f) / 2.0f, 0.0f, 1.0f) * (sw - 2));
+    if (sf > 0) tft.fillRect(sx + 1, y + 23, sf, bh - 2, r > 2.0f ? RED : (r > 1.5f ? AMBER : GREEN));
+  }
+  static const char* const SL[5] = {"SWR 1", "1.5", "2", "2.5", "3"};
+  for (int i = 0; i <= 4; i++) {
+    tft.setTextDatum(i == 0 ? bottom_left : (i == 4 ? bottom_right : bottom_center));
+    tft.setTextColor(i >= 2 ? AMBER : DIM, BG);
+    tft.drawString(SL[i], sx + (sw - 1) * i / 4, y + 20);
+  }
+  // the readout: watts and SWR
+  char b[24];
+  tft.setFont(&fonts::FreeSansBold18pt7b);
+  tft.setTextDatum(middle_left);
+  if (rig.watts >= 0) snprintf(b, sizeof b, "%.0f W", rig.watts); else snprintf(b, sizeof b, "TX");
+  tft.setTextColor(RED, BG);
+  int tx = W - 300 + 24 + 30;
+  int tw = tft.drawString(b, tx, y + 35);
+  tft.setFont(&fonts::FreeSansBold12pt7b);
+  if (r > 0) snprintf(b, sizeof b, "SWR %.1f", r); else snprintf(b, sizeof b, "SWR --");
+  tft.setTextColor(r > 2.0f ? RED : (r > 1.5f ? AMBER : TEXT), BG);
+  tft.drawString(b, tx + tw + 16, y + 35);
+}
+
 void drawMeter() {
+  shownPtt = rig.ptt;
+  if (rig.ptt) { drawTxMeter(); shownDb = -999; return; }
   const int y = TOP_H + STAT_H, x0 = 24, bw = W - 300, bh = 26;
   tft.fillRect(0, y, W, MTR_H, BG);
   int db = rig.strengthOk ? rig.strength : DB_MIN;
@@ -407,10 +608,7 @@ void drawButtons() {
   drawBtn(btnDn, "DOWN", pressed == &btnDn);
   drawBtn(btnFrq, "123", pressed == &btnFrq);
   drawBtn(btnLck, locked ? "LOCKED" : "LOCK", locked);
-  { char v[12];
-    shownSfi = S.solar && solar.ok ? solar.sfi : -1;
-    if (shownSfi >= 0) snprintf(v, sizeof v, "SFI %d", shownSfi); else strcpy(v, "VIEW");
-    drawBtn(btnCnd, v, false); }
+  drawBtn(btnLog, "+QSO", false);
   char sp[12];
   snprintf(sp, sizeof sp, "%lu kHz", (unsigned long)(SPANS[S.spanIdx] / 1000));
   drawBtn(btnSpn, sp, pressed == &btnSpn);
@@ -442,10 +640,11 @@ void onPress(int x, int y) {
   if (inBtn(btnBand, x, y)) { showBandSheet(); return; }
   if (inBtn(btnMode, x, y)) { showModeSheet(); return; }
   if (tilesPress(x, y)) return;
+  if (digiLayout() && panelCtl < 0 && y >= DG_Y && y < SC_Y + SC_H) { digiPress(x, y); return; }   // the digital panels
   if (freqDigitPress(x, y)) return;
   if (y >= TOP_H && y < TOP_H + STAT_H && x > W - 320) { drawCondT5(); return; }   // the clock: conditions
   if (inBtn(btnDn, x, y)) pressed = &btnDn;
-  else if (inBtn(btnCnd, x, y)) { if (S.solar && !solar.ok) solarWant = true; drawCondT5(); return; }
+  else if (inBtn(btnLog, x, y)) { closePanel(); showLogForm(dxCall.c_str()); return; }
   else if (inBtn(btnSpn, x, y)) pressed = &btnSpn;
   else if (inBtn(btnFrq, x, y)) { if (!locked) showFreqPad(); return; }
   else if (inBtn(btnLck, x, y)) { locked = !locked; dSub = true; drawButtons(); drawTop(); drawFreq(); return; }
@@ -493,20 +692,24 @@ void handleTouch() {
 void splash(const char* line) {
   using namespace t5;
   tft.fillScreen(BG);
+  const int lw = 560, lh = 267, y = 90;           // the jeSDR logo (core/logo.h); night: a red title
   tft.setTextDatum(middle_center);
-  tft.setTextColor(ACCENT, BG);
-  tft.setFont(&fonts::FreeSansBold24pt7b);
-  tft.setTextSize(2);
-  tft.drawString("jeSDR", W / 2, H / 2 - 90);
-  tft.setTextSize(1);
+  if (!nightT5) tft.drawPng(LOGO_T5, sizeof LOGO_T5, (W - lw) / 2, y);
+  else {
+    tft.setTextColor(ACCENT, BG);
+    tft.setFont(&fonts::FreeSansBold24pt7b);
+    tft.setTextSize(2);
+    tft.drawString("jeSDR", W / 2, y + lh / 2);
+    tft.setTextSize(1);
+  }
   tft.setFont(&fonts::FreeSans18pt7b);
   tft.setTextColor(DIM, BG);
-  tft.drawString("companion display", W / 2, H / 2);
+  tft.drawString("companion display", W / 2, y + lh + 40);
   tft.setFont(&fonts::FreeSans12pt7b);
-  tft.drawString((String(BOARD_NAME) + "  v" + FW_VERSION).c_str(), W / 2, H / 2 + 50);
+  tft.drawString((String(BOARD_NAME) + "  v" + FW_VERSION).c_str(), W / 2, y + lh + 84);
   tft.setTextColor(TEXT, BG);
   tft.setFont(&fonts::FreeSans18pt7b);
-  tft.drawString(line, W / 2, H / 2 + 120);
+  tft.drawString(line, W / 2, y + lh + 150);
 }
 
 bool uiRigPollAllowed() { return true; }
@@ -723,11 +926,15 @@ void uiLoop() {
 void uiLoopInner() {
   M5.update();
   t5::mousePoll();
+  t5::keyboardPoll();
   checkRadioUpdate();
   t5::handleTouch();
   if (webAudioPoll()) dSub = true;
   if (themeDirty) { themeDirty = false; t5::applyNightT5(S.night); M5.Display.setBrightness(brightLevel()); redrawCurrentScreen(); }
   if (supplyDirty) { supplyDirty = false; dSub = true; }
+  static uint32_t toastOn = 0, toastOff = 0;      // "Logged K1ABC" on the status line, then off again
+  if (logToastAt && logToastAt != toastOn) { toastOn = logToastAt; dSub = true; }
+  if (logToastAt && logToastAt != toastOff && millis() - logToastAt > 10000) { toastOff = logToastAt; dSub = true; }
   static uint32_t dimAt = 0;
   if (millis() - dimAt > 1000) { dimAt = millis(); t5::dimPollT5(); }
   if (volSaveAt && millis() - volSaveAt > 2000) { volSaveAt = 0; saveSettings(); }
@@ -761,13 +968,13 @@ void uiLoopInner() {
   if (dCtl) { dCtl = false; tft.startWrite(); t5::drawTiles(); tft.endWrite(); }
   tft.startWrite();
   if (dHeader || rig.freq != t5::shownFreq) { dHeader = false; t5::drawTop(); }
-  if (dMeter || (rig.strengthOk ? rig.strength : DB_MIN) != t5::shownDb) { dMeter = false; t5::drawMeter(); }
+  if (dMeter || rig.ptt != t5::shownPtt || (!rig.ptt && (rig.strengthOk ? rig.strength : DB_MIN) != t5::shownDb)) { dMeter = false; t5::drawMeter(); }
   static uint32_t lastSec = 0;
   if (millis() - lastSec > 1000) { lastSec = millis(); dSub = true; speakerVolSync(); if (cwOn) dCtl = true; }
   static bool lastKeyed = false;
   if (S.audio && webAudioKeyed() != lastKeyed) { lastKeyed = webAudioKeyed(); dHeader = true; }
   if (dSub) { dSub = false; t5::drawStatus(); }
-  if ((S.solar && solar.ok ? solar.sfi : -1) != t5::shownSfi) t5::drawButtons();   // new solar figures
+  if (sfiNow() != t5::shownSfi) { t5::shownSfi = sfiNow(); dCtl = true; }   // new solar figures: the CONDITIONS tile
   tft.endWrite();
   static uint32_t logAt = 0;
   if (millis() - logAt > 10000) {

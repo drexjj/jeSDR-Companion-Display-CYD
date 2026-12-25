@@ -51,6 +51,13 @@ void drawDecodesT5() {
              (unsigned long)(s / 60 % 60), (unsigned long)(s % 60), d.snr, d.dt10 / 10.0f, d.df, d.msg);
     tft.setTextColor(cq ? GREEN : (d.lowConf ? DIM : TEXT), sel ? EDGE : BG);
     tft.drawString(line, 24, y + DEC_ROW_H / 2 - 2);
+    {
+      char wc[12], wg[5];
+      ft8Sender(d.msg, wc, wg);
+      if (wc[0] && strcasecmp(wc, myCall)) drawWorkedMark(wc, W - 250, y + DEC_ROW_H / 2 - 2, sel ? EDGE : BG);
+      tft.setFont(&fonts::FreeMonoBold18pt7b);
+      tft.setTextDatum(middle_left);
+    }
     int dist, brg;
     if (ft8DistBearing(d.msg, dist, brg)) {           // in SETUP > Distance's units
       char db[24];
@@ -67,10 +74,12 @@ void drawDecodesT5() {
     tft.setTextColor(DIM, BG);
     tft.drawString("No decodes yet: jeSDR sends them in FT8/FT4 (WSJTX_UDP)", W / 2, H / 2);
   }
-  drawStatusLine(decMsg[0] ? decMsg : "Tap a decode, then ANSWER to call that station", decMsg[0] ? AMBER : DIM);
-  drawBot(0, 3, "CQ", GREEN);
-  drawBot(1, 3, "ANSWER", decPick >= 0 ? ACCENT : EDGE);
-  drawBot(2, 3, "HALT", RED);
+  drawStatusLine(decMsg[0] ? decMsg : "Tap a decode, then ANSWER to call that station (jeSDR logs the contacts it completes)",
+                 decMsg[0] ? (strncmp(decMsg, "Logged", 6) ? AMBER : GREEN) : DIM);
+  drawBot(0, 4, "CQ", GREEN);
+  drawBot(1, 4, "ANSWER", decPick >= 0 ? ACCENT : EDGE);
+  drawBot(2, 4, "LOG", decPick >= 0 ? ACCENT : EDGE);
+  drawBot(3, 4, "HALT", RED);
   tft.endWrite();
 }
 
@@ -80,15 +89,21 @@ void onDecPress(int x, int y) {
   if (hitRight(x, y)) { ft8Clear(); decPick = -1; drawDecodesT5(); return; }
   if (y >= BOT_Y) {
     char why[48];
-    if (inR(botBtn(0, 3), x, y)) {
+    if (inR(botBtn(0, 4), x, y)) {
       if (!txAllowed(why, sizeof why)) snprintf(decMsg, sizeof decMsg, "%s", why);
       else { macroCommand("ft8 cq", "CQ"); snprintf(decMsg, sizeof decMsg, "CQ: calling in the next slot"); }
-    } else if (inR(botBtn(1, 3), x, y) && decPick >= 0) {
+    } else if (inR(botBtn(2, 4), x, y) && decPick >= 0) {
+      Ft8Decode d = ft8[decPick];
+      decPick = -1;
+      decMsg[0] = 0;
+      showLogFromDecode(d);
+      return;
+    } else if (inR(botBtn(1, 4), x, y) && decPick >= 0) {
       const Ft8Decode& d = ft8[decPick];
       if (!txAllowed(why, sizeof why)) snprintf(decMsg, sizeof decMsg, "%s", why);
       else { sendWsjtReply(d); snprintf(decMsg, sizeof decMsg, "answering: %.40s", d.msg); }
       decPick = -1;
-    } else if (inR(botBtn(2, 3), x, y)) { macroCommand("ft8 halt", "HALT"); snprintf(decMsg, sizeof decMsg, "HALT sent"); }
+    } else if (inR(botBtn(3, 4), x, y)) { macroCommand("ft8 halt", "HALT"); snprintf(decMsg, sizeof decMsg, "HALT sent"); }
     drawDecodesT5();
     return;
   }
@@ -104,6 +119,8 @@ const int SPOT_ROW_H = 54, SPOT_ROWS = (BOT_Y - 12 - TITLE_H - 8) / SPOT_ROW_H;
 Spot spotList[SPOT_MAX];
 int spotN = 0, spotFirst = 0;
 uint32_t spotsDrawnGen = 0, spotsDrawnAt = 0;
+
+R spotLogR(int rowY) { return {W - 140, rowY + 5, 116, SPOT_ROW_H - 16}; }   // a row's LOG button
 
 void drawSpotsT5() {
   page = PG_SPOTS;
@@ -143,13 +160,20 @@ void drawSpotsT5() {
     tft.drawString(s.call, 250, y + SPOT_ROW_H / 2 - 3);
     tft.setFont(&fonts::FreeSans12pt7b);
     tft.setTextColor(DIM, PANEL);
-    tft.drawString(s.mode, 520, y + SPOT_ROW_H / 2 - 3);
-    tft.drawString(s.info, 640, y + SPOT_ROW_H / 2 - 3);
-    tft.drawString(SRC[s.src % 3], 900, y + SPOT_ROW_H / 2 - 3);
-    if (s.txHz) { tft.setTextColor(AMBER, PANEL); tft.drawString("split", 1040, y + SPOT_ROW_H / 2 - 3); }
+    tft.drawString(s.mode, 470, y + SPOT_ROW_H / 2 - 3);
+    tft.drawString(s.info, 560, y + SPOT_ROW_H / 2 - 3);
+    tft.drawString(SRC[s.src % 3], 860, y + SPOT_ROW_H / 2 - 3);
+    if (s.txHz) { tft.setTextColor(AMBER, PANEL); tft.drawString("split", 960, y + SPOT_ROW_H / 2 - 3); }
     tft.setTextDatum(middle_right);
     tft.setTextColor(DIM, PANEL);
-    tft.drawString(age, W - 30, y + SPOT_ROW_H / 2 - 3);
+    tft.drawString(age, W - 160, y + SPOT_ROW_H / 2 - 3);
+    drawWorkedMark(s.call, 840, y + SPOT_ROW_H / 2 - 3, PANEL);
+    R lb = spotLogR(y);
+    tft.drawRoundRect(lb.x, lb.y, lb.w, lb.h, 8, GREEN);
+    tft.setFont(&fonts::FreeSansBold12pt7b);
+    tft.setTextDatum(middle_center);
+    tft.setTextColor(GREEN, PANEL);
+    tft.drawString("LOG", lb.x + lb.w / 2, lb.y + lb.h / 2);
   }
   if (!spotN) {
     tft.setFont(&fonts::FreeSans18pt7b);
@@ -165,8 +189,9 @@ void onSpotsPress(int x, int y) {
   if (hitRight(x, y)) { spotFirst += SPOT_ROWS; if (spotFirst >= spotN) spotFirst = 0; drawSpotsT5(); return; }
   int r = (y - TITLE_H - 8) / SPOT_ROW_H;
   if (y < TITLE_H + 8 || r < 0 || r >= SPOT_ROWS || spotFirst + r >= spotN) return;
-  if (locked) return;
   const Spot& s = spotList[spotFirst + r];
+  if (x >= spotLogR(0).x - 10) { showLogFromSpot(s); return; }
+  if (locked) return;
   tuneToSpot(s.hz, s.txHz);
   drawAll();
 }
@@ -434,11 +459,25 @@ bool screensPress(int x, int y) {
     case PG_POWER:  onPowerPress(x, y); return true;
     case PG_HEARD:  onHeardPress(x, y); return true;
     case PG_FREQ:   onFreqPadPress(x, y); return true;
+    case PG_LOG:    onLogListPress(x, y); return true;
+    case PG_LOGF:   onLogFormPress(x, y); return true;
     default:        return false;
   }
 }
 
 void screensPoll() {                                   // live updates while a page shows
+  static uint32_t toastSeen = 0, workedAt = 0;
+  if (logToastAt != toastSeen && page == PG_DEC) {       // jeSDR logged an FT8 contact
+    toastSeen = logToastAt;
+    strlcpy(decMsg, logToast, sizeof decMsg);
+    ft8Dirty = true;
+  }
+  if (workedDirty && (page == PG_DEC || page == PG_SPOTS) && millis() - workedAt > 1500) {   // NEW / WKD marks
+    workedAt = millis();
+    workedDirty = false;
+    if (page == PG_DEC) ft8Dirty = true; else spotsDrawnGen = spotGen - 1;
+  }
+  logPoll();
   if (page == PG_DEC && ft8Dirty) drawDecodesT5();
   else if (page == PG_SPOTS && spotGen != spotsDrawnGen && millis() - spotsDrawnAt > 2000) drawSpotsT5();
   else if (page == PG_COND && (solarDirty || millis() - condDrawnAt > 60000)) drawCondT5();   // the grey line moves

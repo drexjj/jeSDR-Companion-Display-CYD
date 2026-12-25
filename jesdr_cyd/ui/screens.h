@@ -11,6 +11,8 @@ void redrawCurrentScreen() {
     case SCR_SPOTS:   showSpotList(); break;
     case SCR_COND:    showCond(); break;
     case SCR_POWER:   showPower(); break;
+    case SCR_LOG:     screen = SCR_LOG; drawLogForm(); break;
+    case SCR_LOGL:    showLogList(); break;
     default:          showMain(); break;
   }
 }
@@ -27,6 +29,7 @@ void ctlTap(int id) {
       else if (id == C_HEARD) showHeard();
       else if (id == C_MEM) showMem();
       else if (id == C_SPOTS) showSpotList();
+      else if (id == C_LOG) showLogForm(dxCall.c_str());
       else if (id == C_ZERO) { zeroBeat(); dCtl = true; }
       else showDecodes();
       return;

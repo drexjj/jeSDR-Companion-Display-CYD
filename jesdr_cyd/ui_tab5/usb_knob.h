@@ -8,6 +8,7 @@
 // The USB-A socket is on the ESP32-P4's high-speed USB controller (the USB Host Library's
 // default) and its 5 V is switched by an IO expander. Report layouts differ from knob to knob,
 // so the HID report descriptor is read and parsed; a few keyboards' volume keys work too.
+// A USB keyboard types into the text boxes and has shortcuts for the radio (app.h, keyboardPoll()).
 // (part of the firmware build unit: included by ui_tab5/app.h)
 #pragma once
 #include "usb/usb_host.h"
@@ -196,9 +197,17 @@ volatile uint8_t mouseBtn = 0;
 volatile bool mousePresent = false;
 volatile uint32_t mouseAt = 0;                  // when it last moved or clicked
 volatile bool present = false;  // a knob (or keyboard with volume keys) is plugged in
+// a keyboard: key presses (usage | KM_* bits) in a ring, and the key held down now (for repeat)
+const uint16_t KM_SHIFT = 0x100, KM_CTRL = 0x200, KM_ALT = 0x400;
+volatile uint16_t keyQ[32];
+volatile uint8_t keyHead = 0, keyTail = 0;
+volatile uint16_t keyHeld = 0;
+volatile uint32_t keyHeldAt = 0;
+volatile bool kbdPresent = false;
 // for the status line: 0 nothing plugged in, 1 a knob with volume keys, 2 a USB device without
 // volume keys in its descriptor (still watched), 3 the USB host could not start, 4 something is
-// plugged in (the port sees it) but it has not started up: retrying, 5 a mouse
+// plugged in (the port sees it) but it has not started up: retrying, 5 a mouse, 6 a keyboard,
+// 7 a keyboard and mouse
 volatile uint8_t state = 0;
 char devName[24] = "";          // "2341:8036", for the log and SETUP
 
@@ -212,11 +221,12 @@ struct Iface {
   int nf;
   bool ids;
   bool mouse;                   // this interface is a mouse
+  bool kbd;                     // this interface has a keyboard's letter keys
   bool descOk;                  // its report descriptor was read
   uint8_t proto;                // boot protocol: 1 keyboard, 2 mouse
   uint16_t rdLen;
   uint8_t prevRid[4];
-  uint32_t prev[4][8];
+  uint32_t prev[4][16];
   int nprev[4];
   uint8_t raw[16];              // no usable descriptor: the last report, for the fallback
 };
@@ -273,6 +283,34 @@ void release(int a) {                             // the key let go: a press, un
   if (a == 2 && btnDown) { btnDown = false; presses++; }
 }
 
+// a keyboard key went down: into the ring, with Shift, Ctrl and Alt as they are in this report
+void keyDown(uint32_t u, const uint32_t* now, int na) {
+  if ((u >> 16) != 0x07) return;
+  uint16_t k = u & 0xFFFF;
+  if (k < 0x04 || k > 0xA4 || (k >= 0x7F && k <= 0x81)) return;   // not a key; the volume keys are the knob's
+  uint16_t m = 0;
+  for (int i = 0; i < na; i++) {
+    uint32_t v = now[i];
+    if (v == 0x000700E1 || v == 0x000700E5) m |= KM_SHIFT;
+    if (v == 0x000700E0 || v == 0x000700E4) m |= KM_CTRL;
+    if (v == 0x000700E2 || v == 0x000700E6) m |= KM_ALT;
+  }
+  uint8_t nx = (keyHead + 1) % 32;
+  if (nx != keyTail) { keyQ[keyHead] = k | m; keyHead = nx; }
+  keyHeld = k | m;
+  keyHeldAt = millis();
+}
+
+bool hasKeyboard(const Field* fs, int nf) {     // the letter keys (usage 0x04, A) are there
+  for (int i = 0; i < nf; i++) {
+    const Field& f = fs[i];
+    if (f.page != 0x07) continue;
+    if (f.nus) { for (int u = 0; u < f.nus; u++) if (f.us[u] == 0x04) return true; }
+    else if (f.umin <= 0x04 && f.umax >= 0x04) return true;
+  }
+  return false;
+}
+
 void onReport(Iface& f, const uint8_t* d, int n) {
   if (f.mouse) {
     int dx, dy, wh; uint8_t b;
@@ -302,9 +340,9 @@ void onReport(Iface& f, const uint8_t* d, int n) {
       }
     return;
   }
-  uint32_t now[8];
+  uint32_t now[16];
   uint8_t rid;
-  int na = activeUsages(f.f, f.nf, f.ids, d, n, &rid, now, 8);
+  int na = activeUsages(f.f, f.nf, f.ids, d, n, &rid, now, 16);
   int slot = 0;
   while (slot < 4 && f.prevRid[slot] != rid && f.nprev[slot] >= 0) slot++;
   if (slot == 4) slot = 0;
@@ -312,12 +350,15 @@ void onReport(Iface& f, const uint8_t* d, int n) {
   for (int i = 0; i < na; i++) {                  // newly pressed
     bool was = false;
     for (int j = 0; j < f.nprev[slot]; j++) if (f.prev[slot][j] == now[i]) was = true;
-    if (!was) act(usageAction(now[i]));
+    if (!was) { act(usageAction(now[i])); if (f.kbd) keyDown(now[i], now, na); }
   }
   for (int j = 0; j < f.nprev[slot]; j++) {      // let go
     bool still = false;
     for (int i = 0; i < na; i++) if (now[i] == f.prev[slot][j]) still = true;
-    if (!still) release(usageAction(f.prev[slot][j]));
+    if (!still) {
+      release(usageAction(f.prev[slot][j]));
+      if (f.kbd && (f.prev[slot][j] & 0xFF) == (keyHeld & 0xFF) && (f.prev[slot][j] >> 16) == 0x07) keyHeld = 0;
+    }
   }
   memcpy(f.prev[slot], now, sizeof now);
   f.nprev[slot] = na;
@@ -345,6 +386,8 @@ void closeDevice() {
   dev = nullptr;
   present = false;
   mousePresent = false;
+  kbdPresent = false;
+  keyHeld = 0;
   mouseBtn = 0;
   state = 0;
   Serial.println("[usb] knob unplugged");
@@ -391,7 +434,7 @@ void openDevice(uint8_t addr) {
   }
   usb_transfer_t* cx = nullptr;
   usb_host_transfer_alloc(1024 + sizeof(usb_setup_packet_t), 0, &cx);
-  int open = 0, usable = 0, mice = 0;
+  int open = 0, usable = 0, mice = 0, kbds = 0;
   for (int i = 0; i < nif; i++) {
     Iface& f = ifs[i];
     if (usb_host_interface_claim(client, dev, f.num, 0) != ESP_OK) { f.ep = 0; continue; }
@@ -404,6 +447,8 @@ void openDevice(uint8_t addr) {
     for (int s = 0; s < 4; s++) f.nprev[s] = -1;
     f.mouse = f.nf ? hasMouse(f.f, f.nf) : f.proto == 2;
     if (f.mouse) mice++;
+    f.kbd = f.nf && hasKeyboard(f.f, f.nf);
+    if (f.kbd) kbds++;
     if (hasVolumeKeys(f)) usable++;
     if (usb_host_transfer_alloc(f.mps ? f.mps : 64, 0, &f.x) != ESP_OK) continue;
     f.x->num_bytes = f.mps ? f.mps : 64;
@@ -417,11 +462,12 @@ void openDevice(uint8_t addr) {
   if (cx) usb_host_transfer_free(cx);
   present = open > 0;
   mousePresent = mice > 0;
+  kbdPresent = kbds > 0;
   snprintf(devName, sizeof devName, "%04x:%04x", dd ? dd->idVendor : 0, dd ? dd->idProduct : 0);
-  state = present ? (mice ? 5 : (usable ? 1 : 2)) : 2;
+  state = present ? (kbds ? (mice ? 7 : 6) : (mice ? 5 : (usable ? 1 : 2))) : 2;
   Serial.printf("[usb] opened %s\n", devName);
-  Serial.printf("[usb] device %04x:%04x: %d HID interface(s) open, %s%s\n", dd ? dd->idVendor : 0, dd ? dd->idProduct : 0,
-                open, mice ? "a mouse, " : "", usable ? "volume keys found" : "no volume keys in its descriptor (watching for them anyway)");
+  Serial.printf("[usb] device %04x:%04x: %d HID interface(s) open, %s%s%s\n", dd ? dd->idVendor : 0, dd ? dd->idProduct : 0,
+                open, mice ? "a mouse, " : "", kbds ? "a keyboard, " : "", usable ? "volume keys found" : "no volume keys in its descriptor (watching for them anyway)");
 }
 
 void libTask(void*) {

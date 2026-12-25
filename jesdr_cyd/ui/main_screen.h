@@ -159,6 +159,7 @@ void drawSub() {
 
   // status badges (a TX guard warning comes first so it always fits)
   if (guardAt) x = drawBadge(x, y, guardMsg, C_RED, limit);
+  if (logToastAt && millis() - logToastAt < 10000) x = drawBadge(x, y, logToast, C_GREEN, limit);   // jeSDR logged an FT8 contact
   if (otaState == OTA_AVAIL) x = drawBadge(x, y, "UPDATE", C_GREEN, limit);
   char b[20];
   snprintf(b, sizeof b, "STEP %s", stepShort(tuneStep).c_str());

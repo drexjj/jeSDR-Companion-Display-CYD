@@ -61,6 +61,7 @@ bool tciConnect();
 void tciTask(void*);
 bool isCwMode();
 bool isFtxMode();
+bool isDigiTextMode();
 void consoleQueue(const char* s);
 struct Page;
 int pageCtl(const Page& pg, int i);
@@ -279,6 +280,17 @@ void drawSpotList();
 void showSpotList();
 const char* spotModeFor(const Spot& sp);
 void onSpotListPress(int x, int y);
+int sfiNow();                                    // core/solar.h
+void showLogForm(const char* call);              // ui/logbook.h
+void showLogList();
+void drawLogList();
+void logKeysDone(bool ok, KeyTarget t, String text);
+void logScreensPoll();
+void logFromDecode(const Ft8Decode& d);
+void logFromSpot(const Spot& s);
+uint16_t workedColor(const char* call);
+void onLogFormPress(int x, int y);
+void onLogListPress(int x, int y);
 bool otaSupported();
 void otaSetState(int st, const char* msg);
 bool otaLowMem();

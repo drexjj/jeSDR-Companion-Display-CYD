@@ -7,6 +7,7 @@
 SolarData solar = {};
 portMUX_TYPE solarMux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool solarWant = false, solarDirty = false;
+int sfiNow() { return S.solar && solar.ok ? solar.sfi : -1; }   // the solar flux, -1 not known
 char solarStatus[72] = "";
 const char* const SOLAR_BANDS[4] = {"80m-40m", "30m-20m", "17m-15m", "12m-10m"};
 

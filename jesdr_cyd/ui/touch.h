@@ -151,6 +151,8 @@ void onSetupPress(int x, int y) {
     case R_SSID: showWifi(); break;
     case R_PASS: showKeyboard(KT_PASS, "Wi-Fi password for " + S.ssid, S.pass); break;
     case R_HOST: showKeyboard(KT_HOST, "IP address of the radio running jeSDR", S.host); break;
+    case R_MYCALL: showKeyboard(KT_MYCALL, "Your call sign (jeSDR's MYCALL)", myCall); break;
+    case R_MYGRID: showKeyboard(KT_MYGRID, "Your grid square, e.g. EN52 or EN52wa", myGrid); break;
     case R_ROT: {
       int k = 0;
       while (k < 4 && ROT_ORDER[k] != S.rot) k++;
@@ -319,6 +321,8 @@ void handleTouch() {
         case SCR_SPOTS:   onSpotListPress(x, y); break;
         case SCR_COND:    onCondPress(x, y); break;
         case SCR_POWER:   onPowerPress(x, y); break;
+        case SCR_LOG:     onLogFormPress(x, y); break;
+        case SCR_LOGL:    onLogListPress(x, y); break;
       }
       return;
     }

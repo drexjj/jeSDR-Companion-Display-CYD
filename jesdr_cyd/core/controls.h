@@ -9,6 +9,8 @@ bool isDigMode() { const char* m = curMode(); return !strncmp(m, "DIG", 3) || is
 int modeFamily() { return isCwMode() ? 1 : (isDigMode() ? 2 : 0); }
 const Page* curPages() { return isCwMode() ? PAGES_CW : (isDigMode() ? PAGES_DIG : PAGES_STD); }
 bool isFtxMode() { const char* m = curMode(); return !strcmp(m, "FT8") || !strcmp(m, "FT4") || !strcmp(m, "FT2"); }
+// the keyboard-to-keyboard digital modes (text panels on the Tab5)
+bool isDigiTextMode() { const char* m = curMode(); return !strcmp(m, "RTTY") || !strcmp(m, "PSK") || !strcmp(m, "JTTY") || !strcmp(m, "JS8"); }
 // The control in tile i of a page. The FT8 decodes tile is only there in FT8, FT4 and FT2: in
 // the other data modes AGC takes its place on the RX page, elsewhere its tile is left empty.
 // CESSB only in USB and LSB (the only modes jeSDR applies it to), no MACRO tile in RADE (FreeDV).
@@ -18,6 +20,9 @@ int pageCtl(const Page& pg, int i) {
   if (id == C_FT8 && !isFtxMode()) return &pg == &PAGES_DIG[0] ? C_AGC : -1;
   if (id == C_CESSB && strcmp(m, "USB") && strcmp(m, "LSB")) return -1;
   if (id == C_MACRO && !strcmp(m, "RADE")) return -1;
+#ifdef UI_TAB5
+  if (id == C_LOG) return C_COND;                 // the Tab5 has LOG in its bottom row instead
+#endif
   return id;
 }
 
@@ -137,6 +142,8 @@ String ctlValue(int id, bool longForm) {
       if (id == C_HEARD) return heardN ? String(heardN) : String("MAP");
       if (id == C_MEM) return "LIST";
       if (id == C_SPOTS) return String(spotCount());
+      if (id == C_LOG) return "+QSO";
+      if (id == C_COND) { int f = sfiNow(); return f >= 0 ? String("SFI ") + f : String("VIEW"); }
       return ft8Count ? String(ft8Count) : String("--");
     case K_OFFSET: {
       if (!c.on && !longForm) return "OFF";
@@ -289,13 +296,26 @@ void ctlRead(int id) {
 }
 
 void discoverCaps() {
+  // Right after jeSDR (re)starts, its rigctld can answer before it knows its levels: an error or
+  // an empty list. Ask again every 5 s until both lists come back, so the tiles don't stay n/a.
+  static uint32_t lastTry = 0;
+  if (lastTry && millis() - lastTry < 5000) return;
+  lastTry = millis();
   String r[1];
   RigResult a = rigQuery("L ?", r, 1);
   if (a == RIG_OK) rigLevels = r[0];
   RigResult b = rigQuery("U ?", r, 1);
   if (b == RIG_OK) rigFuncs = r[0];
-  if (a == RIG_TIMEOUT || b == RIG_TIMEOUT) return;          // try again next round
+  if (a == RIG_TIMEOUT || b == RIG_TIMEOUT) return;          // try again
   capsKnown = (a == RIG_OK && b == RIG_OK);
+  rigLevels.trim();
+  rigFuncs.trim();
+  if (!capsKnown || !rigLevels.length() || !rigFuncs.length()) {
+    Serial.println("rigctld: no level or function list yet, asking again");
+    dCtl = true;
+    return;
+  }
+  lastTry = 0;
   capsPending = false;
   Serial.printf("rigctld levels: %s\nrigctld funcs: %s\n", rigLevels.c_str(), rigFuncs.c_str());
   dCtl = true;

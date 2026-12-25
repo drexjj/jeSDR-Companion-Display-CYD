@@ -29,9 +29,9 @@ struct Settings {
   bool calValid = false;    // touch calibration present
   uint8_t peakIdx = 2;      // spectrum peak hold: index into PEAK_S
   uint8_t wfBlk = 2;        // waterfall black level: index into WF_BLACK
-  uint8_t wfCon = 1;        // waterfall contrast: index into WF_CONTRAST
+  uint8_t wfCon = 2;        // waterfall contrast: index into WF_CONTRAST (High)
   uint8_t bandPlan = 1;     // band-plan strip: 0 off, 1 auto (from grid), 2..4 = IARU region 1..3
-  bool miles = false;       // FT8 list distances in miles
+  bool miles = true;        // FT8 list distances in miles
   bool pota = true;         // POTA activator spots on the spectrum
   uint8_t cluster = 0;      // spot cluster: index into CLUSTER_NAME (0 = off)
   String clusterHost;       // "host:port" for the Custom cluster
@@ -46,7 +46,7 @@ struct Settings {
   uint8_t knDiv = 0;        // encoder steps per click: index into KNOB_DIV
   uint8_t usbDiv = 2;       // Tab5 USB knob: key reports per click (many knobs send two)
   bool knRev = false;       // turn the other way
-  bool audio = false;       // radio audio both ways over jeSDR's web interface (Tab5)
+  bool audio = true;        // the speaker: radio audio both ways over jeSDR's web interface (Tab5)
   uint8_t vol = 50;         // speaker volume in the voice and CW modes, 0..100 %
   uint8_t volDig = 25;      // speaker volume in the data modes (FT8, RTTY, PSK, JS8 ...): often louder
   String webPass;           // jeSDR's web password (WEBPASS), if it asks for one
@@ -112,9 +112,9 @@ void loadSettings() {
   S.swapRB  = prefs.getBool("swaprb", false);
   S.peakIdx  = prefs.getUChar("peak", 2);
   S.wfBlk    = prefs.getUChar("wfblk", 2);
-  S.wfCon    = prefs.getUChar("wfcon", 1);
+  S.wfCon    = prefs.getUChar("wfcon", 2);
   S.bandPlan = prefs.getUChar("bplan", 1);
-  S.miles    = prefs.getBool("miles", false);
+  S.miles    = prefs.getBool("miles", true);
   S.pota     = prefs.getBool("pota", true);
   S.cluster  = prefs.getUChar("cluster", 0);
   S.clusterHost = prefs.getString("chost", "dxc.nc7j.com:7373");
@@ -131,7 +131,11 @@ void loadSettings() {
   S.knDiv     = min((int)prefs.getUChar("knDiv", 0), 2);
   S.usbDiv    = constrain((int)prefs.getUChar("usbDiv", 2), 1, 3);
   S.knRev     = prefs.getBool("knRev", false);
-  S.audio     = prefs.getBool("audio", false);
+#if defined(HAL_AUDIO_TAB5)
+  S.audio     = prefs.getBool("audio", true);      // the Tab5's speaker plays the radio from the start
+#else
+  S.audio     = false;                            // no speaker on this board
+#endif
   S.vol       = min((int)prefs.getUChar("spk", min((int)prefs.getUChar("vol", 5), 10) * 10), 100);
   S.volDig    = min((int)prefs.getUChar("spkd", 25), 100);
   S.webPass   = prefs.getString("wpass", "");
@@ -146,7 +150,7 @@ void loadSettings() {
   if (S.spanIdx >= NSPANS) S.spanIdx = 1;
   if (S.peakIdx > 4) S.peakIdx = 2;
   if (S.wfBlk > 5) S.wfBlk = 2;
-  if (S.wfCon > 3) S.wfCon = 1;
+  if (S.wfCon > 3) S.wfCon = 2;
   if (S.bandPlan > 4) S.bandPlan = 1;
   if (S.cluster > 4) S.cluster = 0;
   if (S.swrMax > 3) S.swrMax = 3;

@@ -51,8 +51,9 @@ The Tab5 runs its own screen, built for its 5" display, on M5Stack's own librari
   frequency; a status line with the link, VFO lock, audio, supply, battery, address and clock (tap the
   clock for Conditions); the S-meter; a full-width spectrum and waterfall (tap a signal to tune to it,
   drag sideways to tune by the drag); the control tiles with PAGE; and TUNE DOWN, FREQ, TUNE UP,
-  CONDITIONS, SPAN and LOCK. FREQ opens a keypad: type the frequency, then MHz or kHz. Tap a digit
-  of the frequency to make it the tuning step (it's underlined). CONDITIONS shows the solar flux
+  LOG, SPAN and LOCK. FREQ opens a keypad: type the frequency, then MHz or kHz. Tap a digit
+  of the frequency to make it the tuning step (it's underlined). LOG opens jeSDR's logbook on a new
+  contact. On the Tab5 the MORE page has a CONDITIONS tile in place of LOG: it shows the solar flux
   and opens the Conditions page.
 - **USB knob:** plug a USB volume knob (such as the AIMOS AM-U001) into the USB-A port and it works
   like the CYD's tuning knob. Turning it tunes by the tuning step (a fast spin takes bigger strides),
@@ -61,18 +62,41 @@ The Tab5 runs its own screen, built for its 5" display, on M5Stack's own librari
   the FT8 decodes and macros pages it sets the speaker volume. The status line shows KNOB when one
   is found.
 - **Wired knob (KY-040):** wire it to the ExtPort1 terminal block on the side: CLK to G49, DT to
-  G50, SW to G1, + to 3V3 and GND to GND (never to 5V or HVIN). Then turn it on in the web page's
-  Tuning knob section, where the pins can be changed. It works like the USB knob.
+  G50, SW to G1, + to 3V3 and GND to GND (never to 5V or HVIN). Then turn it on in SETUP > Tuning
+  knob on the Tab5 (or the web page's Tuning knob section), where the pins, steps per click and
+  direction can be changed. It works like the USB knob.
+- **USB keyboard:** a wired keyboard or a wireless one's receiver on the USB-A port. It types into
+  every text box (Enter is OK, Esc goes back, Backspace deletes). On the main screen: Left / Right
+  tune by the step (Shift for ten steps) or adjust the open control, Up / Down change the tuning
+  step, Page Up / Page Down change band, and typing a number enters a frequency (Enter: kHz from
+  100 up, otherwise MHz; or end it with K or M). Letters open pages: **B** band, **M** mode, **L**
+  log, **S** spots, **D** FT8 decodes, **C** conditions, **H** who heard me, **F** frequency, **K**
+  VFO lock; Tab moves to the next control page and Esc goes back anywhere. On the log form, type to
+  fill in the call, Tab moves to the next box, and Enter logs the contact. In RTTY, PSK, JTTY and JS8
+  typing goes to the message line instead (Enter sends it, F1 to F8 send the macros, and Ctrl plus
+  a letter opens its page). Arrow keys and Backspace
+  repeat while held. The status line shows KEYBOARD. The port takes one device at a time, so
+  a keyboard replaces the knob or mouse (a keyboard with a touchpad, or a combined receiver, gives
+  both keyboard and mouse).
 - **USB mouse:** a wired mouse or a wireless one's receiver (such as Logitech Unifying) on the USB-A
   port brings up a pointer. The left button is a finger: tap, hold and drag as on the screen. The
   wheel turns like the knob (tunes, or adjusts the open control), the right button moves to the
   next tuning step and the middle button locks the VFO. The pointer hides after 20 seconds idle.
 - **SETUP** is on the screen: Wi-Fi (a network list and a keyboard), jeSDR's address, rotation
-  (landscape flipped by default, or landscape), the waterfall and spectrum settings, spots, guards,
-  brightness and dimming, night theme, solar data, radio audio and speaker volume, firmware updates,
+  (landscape flipped by default, or landscape), your call and grid (jeSDR's MYCALL and MYGRID), the
+  waterfall and spectrum settings, spots, guards,
+  brightness and dimming, night theme, solar data, speaker (radio audio) and volume, firmware updates,
   power (battery, power off, restart) and reset. On a fresh install it opens by itself.
-- **Screens** behind the tiles: FT8/FT4 decodes (answer, CQ, HALT), spots on the band (tap to tune),
-  macros, memories, who heard me (world map) and conditions (with the grey line).
+- **Digital modes get their own main screen.** In FT8, FT4 and FT2 the waterfall becomes a strip and
+  the space goes to the band activity (every decode, with NEW / NEW BAND / WKD) and a QSO box (the
+  station being worked, what jeSDR is sending, CQ, ANSWER, LOG, HALT). In RTTY and PSK it shows the
+  received text (what you sent in amber), a line to type into with SEND, STOP and CLEAR, and the
+  eight macros (F1 to F8 on a USB keyboard). JTTY shows a line per signal with its offset; JS8 shows
+  band activity and messages, with a line for JS8Call. Tap the waterfall strip to move the transmit
+  offset there. The text comes live from jeSDR's web interface (with its web password, if set).
+- **Screens** behind the tiles: FT8/FT4 decodes (answer, CQ, LOG, HALT), spots on the band (tap to
+  tune, LOG to log), macros, memories, jeSDR's logbook (log, browse, search, edit), who heard me
+  (world map) and conditions (with the grey line).
 - Touch needs no calibration.
 
 Notes on the new boards:
@@ -187,8 +211,8 @@ Notes on the new boards:
   (KY-040 modules have them on A and B). If one click moves several steps, lower "Steps per click".
 - **Radio audio and PTT (M5Stack Tab5)**: the Tab5 plays the radio's receive audio on its speaker
   or headphone jack and transmits from its microphones, using jeSDR's web interface the same way the
-  browser's speaker button and "This device's mic" do. Turn it on in SETUP > Radio audio (or on the
-  web page, with the speaker volume). A **PTT** button appears beside MODE: hold it to talk, let go
+  browser's speaker button and "This device's mic" do. It's on from the start; SETUP > Speaker (or
+  the web page, with the speaker volume) turns it off and on. A **PTT** button appears beside MODE: hold it to talk, let go
   to receive. It works in the voice modes only (jeSDR's rule), and the band guard and SWR guard
   apply. Letting go, the display losing Wi-Fi, or the audio stopping for 1.5 s un-keys the radio.
   The audio is 16 kHz, after the radio's noise reduction and EQ; WEBTXLVL on the radio sets the
@@ -223,7 +247,7 @@ Notes on the new boards:
 
 ### Operator controls
 Tap **PAGE** to move between pages of four controls. In CW and CWR, a CW page replaces VFO
-and comes second. Every mode ends with a **MORE** page: MEMORY · SPOTS · HEARD, plus FT8 or MACRO.
+and comes second. Every mode ends with a **MORE** page: MEMORY · SPOTS · **LOG**, plus HEARD or MACRO.
 The FT8 tile only appears in FT8, FT4 and FT2 (in the other data modes AGC takes its place), CESSB
 only in USB and LSB, and there is no MACRO tile in RADE (FreeDV).
 
@@ -231,19 +255,21 @@ only in USB and LSB, and there is no MACRO tile in RADE (FreeDV).
 |---|---|
 | Mode | Pages |
 |---|---|
-| Voice (USB/LSB/AM/FM) | RX: VOL · IF GAIN · AGC · FILTER, DSP: NR · NB · NOTCH · SQL, TX: DRIVE · MIC · COMP · CESSB, VFO: SPLIT · RIT · XIT · MON, MORE: MEMORY · SPOTS · HEARD · **MACRO** |
-| CW / CWR | RX: **MACRO** · VOL · IF GAIN · FILTER, CW: CW DEC · WPM · RIT · MON, DSP: NR · NB · NOTCH · AGC, TX: DRIVE · COMP · XIT · SPLIT |
-| Digital (FT8, RTTY, PSK...) | RX: FT8 · **MACRO** · VOL · IF GAIN, DSP, TX, VFO: SPLIT · RIT · XIT · AGC |
+| Voice (USB/LSB/AM/FM) | RX: VOL · IF GAIN · AGC · FILTER, DSP: NR · NB · NOTCH · SQL, TX: DRIVE · MIC · COMP · CESSB, VFO: SPLIT · RIT · XIT · MON, MORE: MEMORY · SPOTS · LOG · **MACRO** |
+| CW / CWR | RX: **MACRO** · VOL · IF GAIN · FILTER, CW: CW DEC · WPM · RIT · MON, DSP: NR · NB · NOTCH · AGC, TX: DRIVE · COMP · XIT · SPLIT, MORE: MEMORY · SPOTS · HEARD · LOG |
+| Digital (FT8, RTTY, PSK...) | RX: FT8 · VOL · IF GAIN · FILTER, DSP, TX: HEARD · DRIVE · COMP · MON, VFO: SPLIT · RIT · XIT · AGC, MORE: MEMORY · SPOTS · LOG · MACRO |
 
 What a tap does depends on the control:
 - **MACRO**: opens the full-screen macros for the current mode (see Macros below).
+- **LOG**: opens jeSDR's logbook on a new contact (see Logbook below). On the Tab5, LOG is in the
+  bottom row and this tile is **CONDITIONS** (solar flux; opens the Conditions page).
 - **FT8**: opens the decode list. The tile shows the number of decodes and turns green when new ones arrive.
 - **CW DEC**: turns the CW decoder on or off. While it is on, the tile shows the decoded speed.
-- **On/off controls** (NB, NOTCH, COMP, MON, SPLIT, CESSB): a tap toggles them. The tile turns green
+- **On/off controls** (NB, NOTCH, SPLIT, CESSB): a tap toggles them. The tile turns green
   (or amber for SPLIT) when on. CESSB (controlled-envelope SSB, for more average power on USB and
   LSB) is switched through jeSDR's console.
-- **NR**: each tap raises the noise reduction one step, 1 to 10, then back to OFF. The tile shows
-  the level, green while NR is on.
+- **NR, COMP, MON**: each tap raises the noise reduction, the speech compressor or the TX monitor
+  level one step, 1 to 10, then back to OFF. The tile shows the level, green while it's on.
 - **Cycling controls**: AGC steps through FAST → MED → SLOW → OFF. FILTER steps through bandwidth
   presets for the current mode.
 - **Levels** (VOL, IF GAIN, SQL, DRIVE, MIC, WPM). IF GAIN is read and set through jeSDR's console (`IF`, 0-100), the others through Hamlib: a tap opens an adjust panel over the waterfall.
@@ -295,6 +321,37 @@ empty isn't sent, and the status line says which variable is missing.
 
 **FT8 decode list:** tap a decode to select it. The buttons at the bottom change to **ANSWER**, **HALT** and
 **CANCEL**. ANSWER makes jeSDR call that station, in the same way clicking a decode in GridTracker does.
+
+## Logbook
+The display reads and writes jeSDR's own logbook (the ADIF log on the radio), over jeSDR's web
+interface. Nothing is stored on the display. If jeSDR has a web password (WEBPASS), enter it on the
+display's web page so the display can sign in.
+
+- **Log a contact**: tap the **LOG** tile. Fill in the call, reports sent and received, grid, name, QTH,
+  a comment and a POTA park, then **LOG IT**. The frequency and mode come from the radio, and jeSDR
+  adds the date, time (UTC), band and your own call and grid. The form empties for the next contact.
+  When the macro screen has a {CALL} filled in, the form starts with that call.
+- **Worked before**: as soon as there is a call, the form shows whether it is in the log, how many
+  times, on which bands and modes, and when last. The FT8 decode list and the spot list mark calls you
+  haven't worked (**NEW**, amber) or haven't worked on this band (**NEW BAND**, blue). On the smaller
+  screens the mark is a colored bar at the left of the line.
+- **From a decode**: tap a decode, then **LOG**: the form opens with that station's call, grid and the
+  report you'd send (its SNR).
+- **From a spot**: on the Tab5, each spot has a **LOG** button. On the other boards, tap **LOG** at the
+  bottom of the spot list, then the spot. A POTA spot fills in the park; if you aren't tuned to the spot,
+  its frequency and mode are used.
+- **FT8 contacts are logged by jeSDR**: when jeSDR's FT8 (CQ or ANSWER) completes a contact, jeSDR logs
+  it itself. The display shows **Logged K1ABC** on the status line and in the decode list, and doesn't
+  log it a second time.
+- **Browse and search**: **Logbook** (Tab5) or **Book** on the form lists the log, newest first, a page at
+  a time (NEWER / OLDER). **Search** / **Find** shows only the calls containing what you type; **Show
+  all** / **All** clears it. Changes made in jeSDR's own browser screen show up here too.
+- **Edit and delete**: tap a contact in the list to change it and **SAVE**. **DELETE** asks once more
+  before it removes the contact from jeSDR's log.
+
+The display connects to jeSDR's web interface (HTTPS on port 8443, else HTTP on 8080) only while you use
+the logbook, and closes the connection again after a while. In FT8, FT4 and FT2 it stays connected to hear
+jeSDR's "logged" notices (on boards without PSRAM only over HTTP, so the spot feeds keep their room).
 
 ## Decoders
 
@@ -401,37 +458,39 @@ moved it to another network, find its new address on its SETUP screen.
 Set `WEB_PASSWORD` in `config.h` to require a login (user `admin`). `SCREEN_WEB 0` turns the page off.
 
 ## SETUP screen
-SETUP has four pages (three on the 7" CrowPanel and the Freenove 3.5", which have no color options; their rows move up). The Tab5 has its own SETUP (see [M5Stack Tab5](#m5stack-tab5)). **More** moves to the next page and **Back** returns to the first, and the title bar
+SETUP has five pages of six rows (fewer on the 7" CrowPanel and the Freenove 3.5", which have no color options). The Tab5 has its own SETUP (see [M5Stack Tab5](#m5stack-tab5)). **More** moves to the next page and **Back** returns to the first, and the title bar
 also shows the display's IP address once it's connected.
 
-| Page | Row | What it does |
-|---|---|---|
-| 1 | Wi-Fi network | Scans and lists nearby networks. Tap one and enter the password on the on-screen keyboard. "Other network..." is for hidden networks |
-| 1 | Password | Changes the Wi-Fi password |
-| 1 | Radio IP | The sBitx's IP address, typed on the keyboard |
-| 1 | Rotation | Landscape → Landscape flip → Portrait → Portrait flip. Takes effect immediately |
-| 1 | Calibrate touch | Four-point touch calibration, followed by a draw test |
-| 1 | Invert colors | For panels that show inverted colors (SPI panels only) |
-| 2 | Swap red/blue | For panels whose red and blue come out swapped (SPI panels only) |
-| 2 | Waterfall | Turns the TCI IQ stream on or off. TCI stays connected for RIT, XIT and notch |
-| 2 | Span | 48 / 24 / 12 / 6 kHz across the screen |
-| 2 | Flip IQ | Mirrors the spectrum, in case it comes out reversed |
-| 2 | Peak hold | Off / 1 / 2 / 3 / 5 seconds |
-| 2 | WF black level | -6 to +9 dB: higher makes the waterfall background darker |
-| 3 | WF contrast | Low / Normal / High / Max: higher reaches full color with weaker signals |
-| 3 | Band plan | Off / Auto (region from your grid) / IARU Region 1, 2 or 3 |
-| 3 | Distance | Kilometers or miles in the FT8 decode list |
-| 3 | POTA spots | On / Off: POTA activators on the spectrum |
-| 3 | Spot cluster | Off / VE7CC / RBN CW / RBN digital / Custom (host on the web page) |
-| 3 | SWR guard | Off / stop above 2.0, 2.5 or 3.0 |
-| 4 | Band guard | On / Off: refuse macros outside the band plan |
-| 4 | Brightness | 100 / 75 / 50 / 25% |
-| 4 | Dim after | Never, 1, 2, 5, 10 or 30 minutes without a touch |
-| 4 | Night theme | On / Off: red display for night use |
-| 4 | Solar data | On / Off: hamqsl.com conditions (tap the clock) |
-| 4 | Tuning knob | On / Off (pins on the web page) |
-| 5 | Firmware | Shows the version; tap to check for an update, tap twice to install one |
-| 5 | Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
+| Row | What it does |
+|---|---|
+| Wi-Fi network | Scans and lists nearby networks. Tap one and enter the password on the on-screen keyboard. "Other network..." is for hidden networks |
+| Password | Changes the Wi-Fi password |
+| Radio IP | The sBitx's IP address, typed on the keyboard |
+| My call | Your call sign: jeSDR's own MYCALL setting, which the log, the macros, FT8 and the cluster use. Typed on the keyboard; the display sends it to jeSDR |
+| My grid | Your grid square (4 or 6 characters, e.g. EN52 or EN52wa): jeSDR's MYGRID, used for distances, the band plan region, FT8 and the log |
+| Rotation | Landscape → Landscape flip → Portrait → Portrait flip. Takes effect immediately |
+| Calibrate touch | Four-point touch calibration, followed by a draw test |
+| Invert colors | For panels that show inverted colors (SPI panels only) |
+| Swap red/blue | For panels whose red and blue come out swapped (SPI panels only) |
+| Waterfall | Turns the TCI IQ stream on or off. TCI stays connected for RIT, XIT and notch |
+| Span | 48 / 24 / 12 / 6 kHz across the screen |
+| Flip IQ | Mirrors the spectrum, in case it comes out reversed |
+| Peak hold | Off / 1 / 2 / 3 / 5 seconds |
+| WF black level | -6 to +9 dB: higher makes the waterfall background darker |
+| WF contrast | Low / Normal / High / Max: higher reaches full color with weaker signals |
+| Band plan | Off / Auto (region from your grid) / IARU Region 1, 2 or 3 |
+| Distance | Kilometers or miles in the FT8 decode list |
+| POTA spots | On / Off: POTA activators on the spectrum |
+| Spot cluster | Off / VE7CC / RBN CW / RBN digital / Custom (host on the web page) |
+| SWR guard | Off / stop above 2.0, 2.5 or 3.0 |
+| Band guard | On / Off: refuse macros outside the band plan |
+| Brightness | 100 / 75 / 50 / 25% |
+| Dim after | Never, 1, 2, 5, 10 or 30 minutes without a touch |
+| Night theme | On / Off: red display for night use |
+| Solar data | On / Off: hamqsl.com conditions (tap the clock) |
+| Tuning knob | On / Off (pins on the web page) |
+| Firmware | Shows the version; tap to check for an update, tap twice to install one |
+| Reset settings | Tap twice: clears everything saved, including the calibration, and restarts |
 
 Settings and calibration are saved in flash and survive power cycles and firmware updates.
 

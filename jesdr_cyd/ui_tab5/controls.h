@@ -135,6 +135,8 @@ bool tilesPress(int x, int y) {
       else if (id == C_MEM) { drawMemT5(); return true; }
       else if (id == C_SPOTS) { drawSpotsT5(); return true; }
       else if (id == C_HEARD) { drawHeardT5(); return true; }
+      else if (id == C_LOG) { closePanel(); showLogForm(dxCall.c_str()); return true; }
+      else if (id == C_COND) { closePanel(); if (S.solar && !solar.ok) solarWant = true; drawCondT5(); return true; }
       else { drawDecodesT5(); return true; }
       break;
     default:

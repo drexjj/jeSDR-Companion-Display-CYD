@@ -97,6 +97,47 @@ void initMacroDefaults() {
   }
 }
 
+// Your call and grid are jeSDR's own settings (MYCALL, MYGRID: the log, the macros, FT8, the
+// cluster login use them); setting them here sends them to jeSDR through its console.
+String cleanCall(const String& in) {
+  String v = in; v.trim(); v.toUpperCase();
+  String o;
+  for (unsigned i = 0; i < v.length() && o.length() < 15; i++) if (isalnum((unsigned char)v[i]) || v[i] == '/') o += v[i];
+  return o;
+}
+String cleanGrid(const String& in) {          // "fn31PR" -> "FN31pr"
+  String v = in; v.trim();
+  String o;
+  for (unsigned i = 0; i < v.length() && o.length() < 8; i++) {
+    char c = v[i];
+    if (!isalnum((unsigned char)c)) continue;
+    int k = o.length();                         // field and square upper case, subsquare lower
+    o += (k >= 4 && k < 6) ? (char)tolower((unsigned char)c) : (char)toupper((unsigned char)c);
+  }
+  return o;
+}
+bool gridValid(const String& g) {
+  if (g.length() != 4 && g.length() != 6 && g.length() != 8) return false;
+  for (unsigned i = 0; i < g.length(); i++) {
+    char c = toupper((unsigned char)g[i]);
+    bool ok = (i < 2) ? (c >= 'A' && c <= 'R') : (i < 4 || i >= 6) ? isdigit((unsigned char)c) : (c >= 'A' && c <= 'X');
+    if (!ok) return false;
+  }
+  return true;
+}
+void setMyCall(const String& v) {
+  String c = cleanCall(v);
+  strlcpy(myCall, c.c_str(), sizeof myCall);
+  consoleQueue((String("MYCALL ") + c).c_str());
+  macroDirty = true;
+}
+void setMyGrid(const String& v) {
+  String g = cleanGrid(v);
+  strlcpy(myGrid, g.c_str(), sizeof myGrid);
+  consoleQueue((String("MYGRID ") + g).c_str());
+  macroDirty = true;
+}
+
 void fetchMacros() {
   static const char* names[18] = {"CWM1", "CWM2", "CWM3", "CWM4", "CWM5", "CWM6", "CWM7", "CWM8",
                                   "RTM1", "RTM2", "RTM3", "RTM4", "RTM5", "RTM6", "RTM7", "RTM8",
@@ -141,15 +182,20 @@ volatile float supplyV = 0, supplyA = 0;
 volatile bool supplyOk = false, supplyDirty = false;
 volatile int cessbSeen = -1;                    // jeSDR's CESSB setting from "?CESSB": 1 on, 0 off
 
+// why the last poll failed: 0 none, 1 no connection, 2 the console was in use (another display or
+// a telnet session has it: jeSDR takes one at a time), 3 no MODE line came back
+int conFail = 0;
 bool consolePoll(const char* text, char* modeLine, int ml, char* ifLine, int il) {
   modeLine[0] = ifLine[0] = 0;
   bool gotSupply = false;
   WiFiClient c;
+  conFail = 1;
   if (!c.connect(conHost, CONSOLE_PORT, 800)) return false;
   c.setNoDelay(true);
   c.setTimeout(500);
   String banner = c.readStringUntil('\n');
-  if (banner.indexOf("in use") >= 0) { c.stop(); return false; }
+  if (banner.indexOf("in use") >= 0 || banner.indexOf("busy") >= 0) { c.stop(); conFail = 2; return false; }
+  conFail = 3;
   c.print(text);
   uint32_t t0 = millis();
   while (millis() - t0 < 1200 && !(modeLine[0] && ifLine[0])) {
@@ -172,11 +218,16 @@ bool consolePoll(const char* text, char* modeLine, int ml, char* ifLine, int il)
   c.stop();
   // "status" comes before "?MODE": with the MODE line and no supply line, there's no INA260
   if (modeLine[0] && gotSupply != supplyOk) { supplyOk = gotSupply; supplyDirty = true; }
+  if (modeLine[0]) conFail = 0;
   return modeLine[0] != 0;
 }
 
 void consoleTask(void*) {
   uint32_t lastPoll = 0, interval = 0;
+  uint32_t okAt = 0;                            // the last poll that worked
+  int lastFail = -1;                            // the failure last logged (logged once each time)
+  static char carry[900];                       // commands a failed poll didn't deliver: sent next time
+  carry[0] = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(50));
     if (conRestart) {
@@ -192,7 +243,8 @@ void consoleTask(void*) {
     lastPoll = millis();
 
     char text[1100];
-    int o = 0;
+    int o = snprintf(text, sizeof text, "%s", carry);
+    carry[0] = 0;
     while (conQTail != conQHead && o < 900) {
       o += snprintf(text + o, sizeof text - o, "%s\n", conQ[conQTail]);
       conQTail = (conQTail + 1) % CON_Q;
@@ -200,6 +252,7 @@ void consoleTask(void*) {
     int ifSet = conIfPending;
     conIfPending = -1;
     if (ifSet >= 0) o += snprintf(text + o, sizeof text - o, "IF %d\n", ifSet);
+    int cmdLen = o;                               // the commands, before the poll's own queries
     snprintf(text + o, sizeof text - o, "status\n?CESSB\n?MODE\n?IF\n");   // status: the INA260 supply line
     char line[64], ifl[32];
     if (consolePoll(text, line, sizeof line, ifl, sizeof ifl)) {
@@ -234,11 +287,23 @@ void consoleTask(void*) {
       }
       if (k && strcmp(m, jmode)) { strncpy(jmode, m, sizeof jmode - 1); jmodeChanged = true; }
       if (!consoleOk) { consoleOk = true; jmodeChanged = true; }
+      okAt = millis();
+      lastFail = 0;
       if (!modeWant[0] || interval != 600) interval = 2000;
       if (AUTO_WSJTX_FEED && !feedTried) registerFeed();
     } else {
-      if (consoleOk) { consoleOk = false; jmodeChanged = true; }
-      interval = 10000;                           // console off, busy, or an older jeSDR
+      // Not delivered: keep the commands for the next try. When the console was only busy (jeSDR
+      // takes one connection at a time: another display or a telnet session), try again soon and
+      // keep the console controls usable; after 30 s without a good poll, they show n/a.
+      if (conFail == 2 && cmdLen > 0 && cmdLen < (int)sizeof carry) { memcpy(carry, text, cmdLen); carry[cmdLen] = 0; }
+      if (conFail != lastFail) {
+        static const char* const WHY[] = {"", "no connection to port 8081 (is CONSOLE on in jeSDR?)",
+                                          "in use by another connection (another display or telnet?)", "no answer to ?MODE"};
+        Serial.printf("[console] %s\n", WHY[conFail & 3]);
+        lastFail = conFail;
+      }
+      if (consoleOk && (conFail != 2 || millis() - okAt > 30000)) { consoleOk = false; jmodeChanged = true; }
+      interval = conFail == 2 ? 600 + (esp_random() % 900) : 10000;   // busy: soon, at a random moment
     }
   }
 }

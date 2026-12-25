@@ -27,14 +27,14 @@ void drawTitleBar(const char* title, const char* left, const char* right) {
 }
 
 // ----- settings list (several pages) -----
-enum SetupRow { R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
+enum SetupRow { R_SSID, R_PASS, R_HOST, R_MYCALL, R_MYGRID, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
                 R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB, R_AUDIO, R_VOL, R_FW, R_RESET, R_COUNT };
 // rows shown, in order (color inversion and red/blue swap only exist on SPI panels)
 #if HAL_PANEL_OPTS
-const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
+const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_MYCALL, R_MYGRID, R_ROT, R_CAL, R_INV, R_SWAP, R_WF, R_SPAN, R_IQINV,
                                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB, R_FW, R_RESET};
 #else
-const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV,
+const uint8_t SETUP_ORDER[] = {R_SSID, R_PASS, R_HOST, R_MYCALL, R_MYGRID, R_ROT, R_CAL, R_WF, R_SPAN, R_IQINV,
                                R_PEAK, R_WFBLK, R_WFCON, R_BPLAN, R_UNITS, R_POTA, R_CLUSTER, R_SWRMAX, R_BGUARD, R_BRIGHT, R_DIM, R_NIGHT, R_SOLAR, R_KNOB,
 #if defined(HAL_AUDIO_TAB5)
                                R_AUDIO, R_VOL,
@@ -57,10 +57,10 @@ int setupPos(int r) {
 }
 
 const char* setupLabel(int r) {
-  static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "Rotation", "Calibrate touch",
+  static const char* LABELS[R_COUNT] = {"Wi-Fi network", "Password", "Radio IP", "My call", "My grid", "Rotation", "Calibrate touch",
                                         "Invert colors", "Swap red/blue", "Waterfall", "Span", "Flip IQ",
                                         "Peak hold", "WF black level", "WF contrast", "Band plan", "Distance",
-                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data", "Tuning knob", "Radio audio", "Speaker volume", "Firmware",
+                                        "POTA spots", "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data", "Tuning knob", "Speaker", "Speaker volume", "Firmware",
                                         "Reset settings"};
   return LABELS[r];
 }
@@ -70,6 +70,8 @@ String setupValue(int r) {
     case R_SSID:  return wifiConfigured() ? S.ssid : String("(not set)");
     case R_PASS:  return S.pass.length() ? String("********") : String("(none)");
     case R_HOST:  return S.host;
+    case R_MYCALL: return myCall[0] ? String(myCall) : String(macrosLoaded ? "(not set)" : "--");
+    case R_MYGRID: return myGrid[0] ? String(myGrid) : String(macrosLoaded ? "(not set)" : "--");
     case R_ROT:   return rotName(S.rot);
     case R_CAL:   return S.calValid ? "custom" : "default";
     case R_INV:   return S.invert ? "On" : "Off";
@@ -308,6 +310,7 @@ void showKeyboard(KeyTarget target, const String& title, const String& initial) 
 }
 
 void keyboardDone(bool ok) {
+  if (kbTarget == KT_LOGF || kbTarget == KT_LOGQ) { logKeysDone(ok, kbTarget, kbText); return; }
   if (!ok) {
     if (kbTarget == KT_DXCALL || kbTarget == KT_RST || kbTarget == KT_MTEXT || kbTarget == KT_FTMACRO) showMacros();
     else if (kbTarget == KT_MEMNAME) showMem();
@@ -326,6 +329,12 @@ void keyboardDone(bool ok) {
       saveSettings();
       startNetwork();
       netDirty = false;
+      break;
+    case KT_MYCALL:
+      if (cleanCall(kbText).length() >= 3) setMyCall(kbText);
+      break;
+    case KT_MYGRID:
+      if (gridValid(cleanGrid(kbText))) setMyGrid(kbText);
       break;
     case KT_HOST:
       if (kbText.length()) S.host = kbText;
@@ -351,6 +360,7 @@ void keyboardDone(bool ok) {
       if (kbText.length()) macroSendText(kbText.c_str());
       showMacros();
       return;
+    case KT_LOGF: case KT_LOGQ: return;             // handled above
     case KT_MEMNAME:
       if (memEditIdx >= 0 && kbText.length()) {
         strncpy(mem[memEditIdx].name, kbText.c_str(), sizeof mem[0].name - 1);
@@ -652,8 +662,8 @@ void drawDecodesTitle() {
 const int DEC_FOOT_H = 30;
 const char* DEC_MODES[3] = {"FT8", "FT4", "FT2"};
 
-Rect decModeBtn(int i) {
-  int w = (L.W - 8) / 3;
+Rect decModeBtn(int i) {                          // three mode buttons, or four with a decode selected
+  int n = decSel >= 0 ? 4 : 3, w = (L.W - 2 - 2 * n) / n;
   Rect r = {(int16_t)(2 + i * (w + 2)), (int16_t)(L.H - DEC_FOOT_H + 2), (int16_t)w, (int16_t)(DEC_FOOT_H - 4)};
   return r;
 }
@@ -662,15 +672,16 @@ void drawDecodeFooter() {
   tft.fillRect(0, L.H - DEC_FOOT_H, L.W, DEC_FOOT_H, C_BG);
   tft.drawFastHLine(0, L.H - DEC_FOOT_H, L.W, C_EDGE);
   bool avail = DEMO_MODE || consoleOk;
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < (decSel >= 0 ? 4 : 3); i++) {
     Rect r = decModeBtn(i);
     const char* lbl;
     uint16_t fill = C_PANEL, edge = C_EDGE, txt = C_TEXT;
     if (decSel >= 0) {                              // a decode is selected
-      const char* SEL[3] = {"ANSWER", "HALT", "CANCEL"};
+      const char* SEL[4] = {"ANSWER", "LOG", "HALT", "CANCEL"};
       lbl = SEL[i];
       if (i == 0) { fill = C_GREEN; txt = C_BG; edge = C_GREEN; }
-      if (i == 1) { fill = C_TXBG; txt = C_RED; edge = C_RED; }
+      if (i == 1) { edge = C_ACCENT; txt = C_ACCENT; }
+      if (i == 2) { fill = C_TXBG; txt = C_RED; edge = C_RED; }
     } else {
       lbl = DEC_MODES[i];
       bool on = !strcmp(curMode(), DEC_MODES[i]);
@@ -757,6 +768,12 @@ void drawDecodes() {
     if (idx == decSel) tft.fillRect(0, y, L.W, rh, C_PASS);
     tft.setTextColor(d.lowConf ? C_DIM : (cq ? C_GREEN : C_TEXT), bg);
     tft.drawString(line, 3, y + 2, 1);
+    {                                               // not worked yet: amber; not on this band: blue
+      char wc[12], wg[5];
+      ft8Sender(d.msg, wc, wg);
+      uint16_t wcol = wc[0] && strcasecmp(wc, myCall) ? workedColor(wc) : 0;
+      if (wcol) tft.fillRect(0, y + 1, 2, rh - 2, wcol);
+    }
     if (db[0]) {
       tft.setTextDatum(TR_DATUM);
       tft.setTextColor(C_ACCENT, bg);
@@ -780,8 +797,14 @@ void showDecodes() {
 
 void onDecodesPress(int x, int y) {
   if (y >= L.H - DEC_FOOT_H) {
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < (decSel >= 0 ? 4 : 3); i++) {
       if (!inRect(x, y, decModeBtn(i))) continue;
+      if (decSel >= 0 && i == 1) {                  // LOG: the form, filled in from this decode
+        Ft8Decode d = ft8[decSel];
+        decSel = -1;
+        logFromDecode(d);
+        return;
+      }
       if (decSel >= 0) {
         const Ft8Decode& d = ft8[decSel];
         if (i == 0) {                               // ANSWER: jeSDR calls this station
@@ -792,7 +815,7 @@ void onDecodesPress(int x, int y) {
             if (!txAllowed(t, sizeof t)) setDecStatus(t);
             else { sendWsjtReply(d); snprintf(t, sizeof t, "answering: %.36s", d.msg); setDecStatus(t); }
           }
-        } else if (i == 1) {                        // HALT
+        } else if (i == 2) {                        // HALT
           consoleQueue("ft8 halt");
           setDecStatus("halt sent");
         }

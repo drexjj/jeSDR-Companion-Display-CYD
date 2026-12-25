@@ -2,18 +2,30 @@
 // code (every board but the Tab5). (part of the firmware build unit: included by main.cpp)
 #pragma once
 
+// the jeSDR logo (core/logo.h), then what's happening; the night theme keeps a plain red title
 void splash(const char* line) {
   tft.fillScreen(C_BG);
-  tft.setTextDatum(MC_DATUM);
-  tft.setTextColor(C_ACCENT, C_BG);
-  tft.setFreeFont(&FreeSansBold18pt7b);
-  tft.drawString("jeSDR", L.W / 2, L.H / 2 - 24);
+  bool big = L.W >= 480 && L.H >= 320;
+  int lw = big ? 400 : 210, lh = big ? 191 : 100;
+  int y = (L.H - lh - 64) / 2;                    // the logo and the three lines under it, centered
+  if (y < 4) y = 4;
+  if (!nightTheme) {
+    if (big) tft.drawPng(LOGO_M, sizeof LOGO_M, (L.W - lw) / 2, y);
+    else tft.drawPng(LOGO_S, sizeof LOGO_S, (L.W - lw) / 2, y);
+  } else {
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_ACCENT, C_BG);
+    tft.setFreeFont(&FreeSansBold18pt7b);
+    tft.drawString("jeSDR", L.W / 2, y + lh / 2);
+  }
+  y += lh + 6;
+  tft.setTextDatum(TC_DATUM);
   tft.setTextFont(1);
   tft.setTextColor(C_DIM, C_BG);
-  tft.drawString("companion display", L.W / 2, L.H / 2 + 4, 2);
-  tft.drawString(String(BOARD_NAME) + "  v" + FW_VERSION, L.W / 2, L.H / 2 + 20, 1);
+  tft.drawString("companion display", L.W / 2, y, 2);
+  tft.drawString(String(BOARD_NAME) + "  v" + FW_VERSION, L.W / 2, y + 18, 1);
   tft.setTextColor(C_TEXT, C_BG);
-  tft.drawString(line, L.W / 2, L.H / 2 + 40, 2);
+  tft.drawString(line, L.W / 2, y + 34, 2);
 }
 
 // may the core poll rigctld now? Not while calibrating touch or showing an update.
@@ -83,6 +95,7 @@ void uiLoop() {
   checkRadioUpdate();
 
   if (screen == SCR_HEARD && heardDirty) drawHeard();
+  logScreensPoll();
   if (screen == SCR_SPOTS && spotGen != splGen && millis() - splDrawn > 2000) drawSpotList();
   if (screen == SCR_COND && (solarDirty || millis() - condDrawn > 60000)) drawCond();   // the grayline moves
   if (solarDirty && screen != SCR_COND) { solarDirty = false; if (screen == SCR_MAIN) dSub = true; }

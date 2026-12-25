@@ -225,12 +225,11 @@ void feed(const uint8_t* b, size_t n) {
 
 // read the status line and headers; returns the status, and the cookie or location if asked
 int readHead(String* setCookie, String* location) {
-  c->setTimeout(5);
-  String st = c->readStringUntil('\n');
+  String st = netReadLine(c, 5000);                        // waits without spinning (core/jlog.h)
   int sp = st.indexOf(' ');
   int code = sp > 0 ? st.substring(sp + 1).toInt() : -1;
   for (int k = 0; k < 40; k++) {
-    String h = c->readStringUntil('\n');
+    String h = netReadLine(c, 3000);
     h.trim();
     if (!h.length()) break;
     if (setCookie && h.startsWith("Set-Cookie:")) {

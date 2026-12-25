@@ -71,6 +71,7 @@
 
 // ---- the core: radio links, network, data, settings, web page, updates ----
 #include "core/settings.h"
+#include "core/logo.h"      // the jeSDR logo for the start-up screen
 #include "core/radio.h"
 #include "core/helpers.h"
 #include "core/rigctld.h"
@@ -82,6 +83,7 @@
 #include "core/bandplan.h"
 #include "core/network.h"
 #include "core/wsjtx.h"
+#include "core/jlog.h"     // jeSDR's logbook
 #include "core/macros.h"
 #include "core/tx_guard.h"
 #include "core/memories.h"
@@ -105,6 +107,7 @@
 #include "ui/heard_map.h"
 #include "ui/memories.h"
 #include "ui/spot_list.h"
+#include "ui/logbook.h"
 #include "ui/backlight.h"
 #include "ui/grayline.h"
 #include "ui/conditions.h"

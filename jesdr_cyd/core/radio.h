@@ -76,7 +76,7 @@ uint32_t conFlagAt = 0;          // when CESSB (a console ON/OFF setting) was la
 // ============================================================================
 enum CtlId { C_VOL, C_IFG, C_AGC, C_FILTER, C_NR, C_NB, C_NOTCH, C_SQL, C_DRIVE,
              C_MIC, C_COMP, C_MON, C_SPLIT, C_RIT, C_XIT, C_WPM, C_CWDEC, C_FT8, C_MACRO, C_ZERO, C_HEARD,
-             C_MEM, C_SPOTS, C_CESSB, C_COUNT };
+             C_MEM, C_SPOTS, C_CESSB, C_LOG, C_COND, C_COUNT };
 
 Ctl CTL[C_COUNT] = {
   //  label     kind       name             min    max    step   unit
@@ -90,8 +90,8 @@ Ctl CTL[C_COUNT] = {
   {"SQL",     K_LEVEL,   "SQL",           0,     1,     0.05f, "%", false, false, 0, false, 0},
   {"DRIVE",   K_LEVEL,   "RFPOWER",       0,     1,     0.05f, "%", false, false, 0, false, 0},
   {"MIC",     K_LEVEL,   "MICGAIN",       0,     1,     0.05f, "%", false, false, 0, false, 0},
-  {"COMP",    K_FUNC,    "COMP",          0,     0,     0,     "", false, false, 0, false, 0},
-  {"MON",     K_FUNC,    "MON",           0,     0,     0,     "", false, false, 0, false, 0},
+  {"COMP",    K_CYCLE,   "COMP",          0,     10,    1,     "", false, false, 0, false, 0},   // 0 (OFF) to 10
+  {"MON",     K_CYCLE,   "MONITOR_GAIN",  0,     10,    1,     "", false, false, 0, false, 0},   // TX monitor, 0 (OFF) to 10
   {"SPLIT",   K_SPLIT,   "",              0,     0,     0,     "", false, false, 0, false, 0},
   {"RIT",     K_OFFSET,  "rit",           -2000, 2000,  10,    " Hz", false, false, 0, false, 0},
   {"XIT",     K_OFFSET,  "xit",           -2000, 2000,  10,    " Hz", false, false, 0, false, 0},
@@ -104,6 +104,8 @@ Ctl CTL[C_COUNT] = {
   {"MEMORY",  K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"SPOTS",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"CESSB",   K_CONFLAG, "CESSB",         0,     0,     0,     "",     false, false, 0, false, 0},
+  {"LOG",     K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
+  {"CONDITIONS", K_ACTION, "",             0,     0,     0,     "",     false, false, 0, false, 0},
 };
 
 // control pages; the CW set is used in CW / CWR
@@ -113,21 +115,21 @@ const Page PAGES_STD[] = {
   {"DSP", {C_NR, C_NB, C_NOTCH, C_SQL}},
   {"TX",  {C_DRIVE, C_MIC, C_COMP, C_CESSB}},
   {"VFO", {C_SPLIT, C_RIT, C_XIT, C_MON}},
-  {"MORE", {C_MEM, C_SPOTS, C_HEARD, C_MACRO}},
+  {"MORE", {C_MEM, C_SPOTS, C_LOG, C_MACRO}},
 };
 const Page PAGES_CW[] = {
   {"RX",  {C_MACRO, C_VOL, C_IFG, C_FILTER}},
   {"CW",  {C_CWDEC, C_ZERO, C_WPM, C_RIT}},
   {"DSP", {C_NR, C_NB, C_NOTCH, C_AGC}},
   {"TX",  {C_DRIVE, C_MON, C_XIT, C_SPLIT}},
-  {"MORE", {C_MEM, C_SPOTS, C_HEARD, C_FT8}},
+  {"MORE", {C_MEM, C_SPOTS, C_HEARD, C_LOG}},
 };
 const Page PAGES_DIG[] = {
-  {"RX",  {C_FT8, C_MACRO, C_VOL, C_IFG}},
+  {"RX",  {C_FT8, C_VOL, C_IFG, C_FILTER}},          // MACRO is on the MORE page
   {"DSP", {C_NR, C_NB, C_NOTCH, C_SQL}},
   {"TX",  {C_HEARD, C_DRIVE, C_COMP, C_MON}},
   {"VFO", {C_SPLIT, C_RIT, C_XIT, C_AGC}},
-  {"MORE", {C_MEM, C_SPOTS, C_HEARD, C_MACRO}},
+  {"MORE", {C_MEM, C_SPOTS, C_LOG, C_MACRO}},
 };
 const int NPAGES = 5;
 int pageIdx = 0;

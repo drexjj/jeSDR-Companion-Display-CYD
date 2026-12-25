@@ -104,13 +104,15 @@ void otaInstall() {
   updateIqWanted();
   for (int i = 0; i < 30 && webAudioUp(); i++) delay(50);
   delay(600);                                   // let the IQ stream wind down
-  // A resumable download: if the link drops, wait for Wi-Fi, then ask for the rest of the file
-  // from where it stopped (an HTTP Range request) and carry on writing, up to 8 times.
+  // The file is downloaded into PSRAM first and written to flash only once it's all here. Writing
+  // flash while the download runs stalls the Tab5's link to its Wi-Fi chip (the ESP32-C6), which
+  // can drop the connection for good (the download stops, then nothing connects any more).
+  // The download resumes where it stopped (an HTTP Range request), up to 8 times.
   WiFi.setSleep(false);
   String url = String(OTA_BASE) + "jesdr-cyd-" + PIOENV + "-ota.bin";
-  static uint8_t buf[4096];
+  uint8_t* img = nullptr;
   size_t total = 0, done = 0;
-  bool begun = false, ok = false;
+  bool ok = false;
   int fails = 0;
   snprintf(t, sizeof t, "failed");
   otaLastPct = -1;
@@ -129,7 +131,7 @@ void otaInstall() {
     }
     WiFiClientSecure c;
     c.setInsecure();
-    c.setTimeout(15);
+    c.setTimeout(15000);                          // milliseconds
     HTTPClient h;
     h.setTimeout(15000);
     h.setReuse(false);
@@ -139,47 +141,61 @@ void otaInstall() {
     if (code != 200 && code != 206) {
       snprintf(t, sizeof t, "failed: HTTP %d %s", code, code < 0 ? h.errorToString(code).c_str() : "");
       Serial.printf("[ota] %s at %u of %u bytes\n", t, (unsigned)done, (unsigned)total);
-      h.end(); fails++; delay(2000); continue;
+      h.end(); fails++; delay(3000); continue;
     }
     if (done && code == 200) {                    // the server sent the whole file again: start over
       Serial.println("[ota] the server ignored the resume: starting over");
-      Update.abort(); begun = false; done = 0;
+      done = 0;
     }
-    if (!begun) {
+    if (!img) {
       int len = h.getSize();
       if (len <= 0) { snprintf(t, sizeof t, "failed: unknown file size"); h.end(); break; }
       total = (size_t)len;
-      if (!Update.begin(total)) { snprintf(t, sizeof t, "failed: %s", Update.errorString()); h.end(); break; }
-      begun = true;
+      img = (uint8_t*)heap_caps_malloc(total, MALLOC_CAP_SPIRAM);
+      if (!img) { snprintf(t, sizeof t, "failed: no room for the %u bytes", (unsigned)total); h.end(); break; }
     }
     WiFiClient* st = h.getStreamPtr();
     uint32_t lastData = millis();
-    bool writeErr = false;
     while (done < total && (h.connected() || st->available())) {
       size_t av = st->available();
       if (!av) { if (millis() - lastData > 15000) break; delay(2); continue; }
-      int n = st->readBytes(buf, av < sizeof buf ? av : sizeof buf);
+      size_t want = min(av, total - done);
+      if (want > 8192) want = 8192;
+      int n = st->readBytes(img + done, want);
       if (n <= 0) continue;
-      if (Update.write(buf, n) != (size_t)n) { snprintf(t, sizeof t, "failed: %s", Update.errorString()); writeErr = true; break; }
       done += n;
       lastData = millis();
-      int pct = (int)((uint64_t)done * 100 / total);
-      if (pct != otaLastPct) { otaLastPct = pct; char b2[24]; snprintf(b2, sizeof b2, "installing %d%%", pct); otaProgress(pct, b2); }
+      int pct = (int)((uint64_t)done * 90 / total);  // the download is 0..90 %, writing 90..100 %
+      if (pct != otaLastPct) { otaLastPct = pct; char b2[32]; snprintf(b2, sizeof b2, "downloading %d%%", (int)((uint64_t)done * 100 / total)); otaProgress(pct, b2); }
     }
     h.end();
-    if (writeErr) break;
     if (done >= total) { ok = true; break; }
     fails++;
     Serial.printf("[ota] the download stopped at %u of %u bytes: resuming (%d)\n", (unsigned)done, (unsigned)total, fails);
     otaProgress(otaLastPct, "connection dropped: resuming");
-    delay(1500);
+    delay(3000);
   }
-  if (ok) {
-    if (Update.end(true)) { otaProgress(100, "done, restarting"); delay(1500); ESP.restart(); }
-    snprintf(t, sizeof t, "failed: %s", Update.errorString());
-  } else if (begun) Update.abort();
+  if (ok) {                                       // all here: now write it to flash
+    Serial.printf("[ota] downloaded %u bytes: writing\n", (unsigned)total);
+    ok = false;
+    if (!Update.begin(total)) snprintf(t, sizeof t, "failed: %s", Update.errorString());
+    else {
+      size_t w = 0;
+      while (w < total) {
+        size_t n = min((size_t)4096, total - w);
+        if (Update.write(img + w, n) != n) break;
+        w += n;
+        int pct = 90 + (int)((uint64_t)w * 10 / total);
+        if (pct != otaLastPct) { otaLastPct = pct; otaProgress(pct, "writing, don't switch off"); }
+      }
+      if (w < total) { snprintf(t, sizeof t, "failed: %s", Update.errorString()); Update.abort(); }
+      else if (Update.end(true)) { free(img); otaProgress(100, "done, restarting"); delay(1500); ESP.restart(); }
+      else snprintf(t, sizeof t, "failed: %s", Update.errorString());
+    }
+  } else if (fails > 8 && WiFi.status() == WL_CONNECTED)
+    strlcat(t, " (restart the Tab5 and try again)", sizeof t);
+  free(img);
   Serial.printf("[ota] %s\n", t);
-  WiFi.setSleep(true);
   otaSetState(OTA_FAIL, t);
   otaProgress(0, t);
   delay(3000);
