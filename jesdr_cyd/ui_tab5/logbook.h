@@ -26,15 +26,16 @@ LogField lfFields[8] = {
 };
 
 // "NEW" / "NEW BAND" / "WKD" for a call, drawn with its right edge at x; returns its width
-int drawWorkedMark(const char* call, int x, int y, uint16_t bg) {
+int drawWorkedMark(const char* call, int x, int y, uint16_t bg, lgfx::LovyanGFX* g) {
+  if (!g) g = &tft;
   int st = workedState(call, bandIndex(rig.freq));
   if (st < 0) return 0;
   static const char* const TXT[] = {"NEW", "NEW BAND", "WKD"};
   uint16_t col = st == 0 ? AMBER : (st == 1 ? ACCENT : DIM);
-  tft.setFont(&fonts::FreeSansBold12pt7b);
-  tft.setTextDatum(middle_right);
-  tft.setTextColor(col, bg);
-  return tft.drawString(TXT[st], x, y);
+  g->setFont(&fonts::FreeSansBold12pt7b);
+  g->setTextDatum(middle_right);
+  g->setTextColor(col, bg);
+  return g->drawString(TXT[st], x, y);
 }
 
 void lfClear() {

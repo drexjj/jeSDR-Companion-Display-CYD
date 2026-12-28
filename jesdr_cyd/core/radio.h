@@ -97,7 +97,11 @@ Ctl CTL[C_COUNT] = {
   {"XIT",     K_OFFSET,  "xit",           -2000, 2000,  10,    " Hz", false, false, 0, false, 0},
   {"WPM",     K_LEVEL,   "KEYSPD",        5,     50,    1,     " wpm", false, false, 0, false, 0},
   {"CW DEC",  K_LOCAL,   "",              0,     0,     0,     "",     false, false, 0, false, 0},
-  {"FT8",     K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
+#if defined(UI_TAB5)
+  {"FTx DECODES", K_ACTION, "",            0,     0,     0,     "",     false, false, 0, false, 0},   // FT8, FT4, FT2
+#else
+  {"FTx",     K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
+#endif
   {"MACRO",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"ZERO",    K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"HEARD",   K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
@@ -131,6 +135,14 @@ const Page PAGES_DIG[] = {
   {"VFO", {C_SPLIT, C_RIT, C_XIT, C_AGC}},
   {"MORE", {C_MEM, C_SPOTS, C_LOG, C_MACRO}},
 };
+#if defined(UI_TAB5)
+// FT8 / FT4 / FT2 on the Tab5: only what matters there (the decodes are on the screen itself)
+const Page PAGES_FTX[] = {
+  {"RX",  {C_VOL, C_IFG, C_AGC, C_NR}},
+  {"TX",  {C_DRIVE, C_COMP, C_MON, C_HEARD}},
+  {"MORE", {C_MEM, C_SPOTS, C_LOG, C_MACRO}},
+};
+#endif
 const int NPAGES = 5;
 int pageIdx = 0;
 int hitIdx = 0;

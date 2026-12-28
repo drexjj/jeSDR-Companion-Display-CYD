@@ -49,8 +49,9 @@ void onPowerPress(int x, int y); void drawPowerT5();
 void drawHeardT5(); void onHeardPress(int x, int y); void showFreqPad(); struct R; void drawWorldMapT5(const R& m);
 void drawLogFormT5(); void drawLogListT5(); void showLogForm(const char* call); void logPoll();     // ui_tab5/logbook.h
 void onLogFormPress(int x, int y); void onLogListPress(int x, int y);
-void showLogFromDecode(const Ft8Decode& d); void showLogFromSpot(const Spot& s); int drawWorkedMark(const char* call, int x, int y, uint16_t bg);
+void showLogFromDecode(const Ft8Decode& d); void showLogFromSpot(const Spot& s); int drawWorkedMark(const char* call, int x, int y, uint16_t bg, lgfx::LovyanGFX* g = nullptr);
 }  // namespace t5
+namespace uk { void setPower(bool on); }      // (ui_tab5/usb_knob.h: the USB-A port's 5 V)
 #include "scope.h"
 #include "controls.h"
 #include "setup.h"
@@ -344,7 +345,7 @@ void keyPress(uint16_t key, bool repeat) {
     return;
   }
   if (repeat) return;
-  if (k == KY_TAB) { closePanel(); scopeRedraw = true; pageIdx = (pageIdx + 1) % NPAGES; drawTiles(); return; }
+  if (k == KY_TAB) { closePanel(); scopeRedraw = true; pageIdx = (pageIdx + 1) % nPages(); drawTiles(); return; }
   if (isdigit((unsigned char)ch) || ch == '.') { closePanel(); showFreqPad(); freqPadKey(k, ch); return; }
   switch (toupper((unsigned char)(ch ? ch : keyChar(k, false)))) {   // Ctrl+letter too (the text modes type)
     case 'B': closePanel(); showBandSheet(); return;
@@ -458,10 +459,12 @@ void drawTop() {
   drawBtn(btnBand, b >= 0 ? BANDS[b].name : "--", false);
   drawBtn(btnMode, modeLabel(curMode()), false);
   drawBtn(btnSet, "SETUP", false);
-  if (S.audio) drawBtn(btnPtt, webAudioKeyed() ? "ON AIR" : "PTT", pttHeld || webAudioKeyed());
+  bool air = webAudioKeyed() || (hpsdrMode() && rig.ptt);
+  if (S.audio) drawBtn(btnPtt, air ? "ON AIR" : (hpsdrMode() && isCwMode() ? "KEY" : "PTT"), pttHeld || air);
   drawFreq();
 }
 
+int spkBtnX0 = -1, spkBtnX1 = -1;                 // the status line's speaker volume button
 void drawStatus() {
   const int y = TOP_H;
   tft.fillRect(0, y, W, STAT_H, BG);
@@ -469,7 +472,11 @@ void drawStatus() {
   uint16_t dot;
   const char* lbl;
   if (DEMO_MODE) { dot = AMBER; lbl = "DEMO"; }
-  else if (rig.online) { dot = GREEN; lbl = "LINKED TO jeSDR"; }
+  else if (rig.online) {
+    static char l[40];
+    snprintf(l, sizeof l, "LINKED TO %s", hpsdrMode() ? hp::boardName : "jeSDR");
+    dot = GREEN; lbl = l;
+  }
   else { dot = RED; lbl = WiFi.status() == WL_CONNECTED ? "NO RIG" : (wifiStuck ? "WI-FI STUCK: RESTART" : "NO WI-FI"); }
   tft.fillCircle(28, y + STAT_H / 2, 9, dot);
   tft.setFont(&fonts::FreeSans12pt7b);
@@ -484,9 +491,19 @@ void drawStatus() {
     tft.setTextColor(GREEN, BG);
     x += tft.drawString(logToast, x, y + STAT_H / 2) + 30;
   }
-  if (S.audio) {
-    tft.setTextColor(webAudioPlaying() ? GREEN : AMBER, BG);
-    x += tft.drawString("AUDIO", x, y + STAT_H / 2) + 30;
+  spkBtnX0 = spkBtnX1 = -1;
+  if (S.audio) {                                       // the speaker: its volume, one tap to change it
+    char v[16];
+    snprintf(v, sizeof v, "SPKR %d%%", (int)spkVol());
+    uint16_t c = webAudioPlaying() ? GREEN : AMBER;
+    int w = tft.textWidth(v) + 28;
+    bool open = panelCtl == C_VOL;
+    if (open) tft.fillRoundRect(x - 12, y + 6, w, STAT_H - 12, 10, c);
+    else tft.drawRoundRect(x - 12, y + 6, w, STAT_H - 12, 10, c);
+    tft.setTextColor(open ? BG : c, open ? c : BG);
+    tft.drawString(v, x + 2, y + STAT_H / 2);
+    spkBtnX0 = x - 12; spkBtnX1 = x - 12 + w;
+    x += w + 20;
   }
 #ifdef ESP_PLATFORM
   if (uk::state) {                                     // the USB knob
@@ -577,8 +594,13 @@ void drawTxMeter() {
   tft.drawString(b, tx + tw + 16, y + 35);
 }
 
+bool digiLayout();                                // (ui_tab5/digi.h)
 void drawMeter() {
   shownPtt = rig.ptt;
+  if (digiLayout() && isFtxMode()) {               // FTx: the slot map has this row (power and SWR
+    shownDb = rig.strengthOk ? rig.strength : DB_MIN;   // show in its station box while you transmit)
+    return;
+  }
   if (rig.ptt) { drawTxMeter(); shownDb = -999; return; }
   const int y = TOP_H + STAT_H, x0 = 24, bw = W - 300, bh = 26;
   tft.fillRect(0, y, W, MTR_H, BG);
@@ -604,6 +626,7 @@ void drawMeter() {
 }
 
 void drawButtons() {
+  if (ftxLayout()) return;                        // FTx: the tiles are there
   tft.fillRect(0, H - BTN_H, W, BTN_H, BG);
   drawBtn(btnDn, "DOWN", pressed == &btnDn);
   drawBtn(btnFrq, "123", pressed == &btnFrq);
@@ -619,7 +642,8 @@ void drawAll() {
   page = PG_MAIN;
   tft.startWrite();
   tft.fillScreen(BG);
-  drawTop(); drawStatus(); drawMeter(); drawTiles(); drawButtons();
+  drawTop(); drawStatus(); drawMeter(); drawTiles();
+  if (!ftxLayout()) drawButtons();               // FTx: no button row (its tiles are there)
   tft.endWrite();
   dirty = false;
   scopeRedraw = true;
@@ -639,7 +663,18 @@ void onPress(int x, int y) {
   if (S.audio && inBtn(btnPtt, x, y)) { pressed = &btnPtt; pttPress(); drawTop(); dSub = true; return; }
   if (inBtn(btnBand, x, y)) { showBandSheet(); return; }
   if (inBtn(btnMode, x, y)) { showModeSheet(); return; }
+  if (spkBtnX0 >= 0 && y >= TOP_H && y < TOP_H + STAT_H && x >= spkBtnX0 - 10 && x < spkBtnX1 + 10) {
+    if (panelCtl == C_VOL) { closePanel(); scopeRedraw = true; }   // the speaker volume, from any page
+    else { closePanel(); openPanel(C_VOL); }
+    dSub = true;
+    return;
+  }
   if (tilesPress(x, y)) return;
+  if (ftxLayout()) {                              // FTx: the slot map and panels, down to the tiles; no buttons
+    if (panelCtl < 0 && y >= TOP_H + STAT_H && y < tileY()) digiPress(x, y);
+    else if (y >= TOP_H && y < TOP_H + STAT_H && x > W - 320) drawCondT5();
+    return;
+  }
   if (digiLayout() && panelCtl < 0 && y >= DG_Y && y < SC_Y + SC_H) { digiPress(x, y); return; }   // the digital panels
   if (freqDigitPress(x, y)) return;
   if (y >= TOP_H && y < TOP_H + STAT_H && x > W - 320) { drawCondT5(); return; }   // the clock: conditions
@@ -652,7 +687,7 @@ void onPress(int x, int y) {
   if (pressed == &btnDn) tuneBy(-1);
   else if (pressed == &btnUp) tuneBy(1);
   else if (pressed == &btnSpn) {
-    S.spanIdx = (S.spanIdx + 1) % NSPANS;
+    S.spanIdx = nextSpan(S.spanIdx);
     saveSettings();
   }
   if (pressed) drawButtons();
@@ -954,7 +989,9 @@ void uiLoopInner() {
   if (panelCtl >= 0 && millis() - panelTouched > 8000) { closePanel(); t5::scopeRedraw = true; }
   static int lastFam = -1;
   if (modeFamily() != lastFam) {               // new tiles; the speaker takes this mode's volume
+    if (lastFam == 3 || modeFamily() == 3) t5::dirty = true;   // into or out of FTx: the tiles move
     lastFam = modeFamily();
+    updateIqWanted();                           // FTx needs no IQ stream (no waterfall)
     pageIdx = 0;
     if (panelCtl != C_VOL) { closePanel(); t5::scopeRedraw = true; }   // the speaker panel stays open
     speakerVolSync();
@@ -962,6 +999,11 @@ void uiLoopInner() {
     dCtl = true;
   }
   if (ctlTciDirty) { ctlTciDirty = false; dCtl = true; if (panelCtl >= 0) dPanel = true; }
+  {                                             // the status line's speaker button follows the volume
+    static int shownVol = -1, shownOpen = -1;
+    int v = S.audio ? (int)spkVol() : -1, o = panelCtl == C_VOL;
+    if (v != shownVol || o != shownOpen) { shownVol = v; shownOpen = o; dSub = true; }
+  }
   if (jmodeChanged) { jmodeChanged = false; dHeader = dSub = dCtl = true; }
   if (panelCtl >= 0) { if (dPanel) t5::drawPanel(); }
   else t5::scopePoll();

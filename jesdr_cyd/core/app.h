@@ -11,7 +11,7 @@ uint32_t coreBegin() {
                                "interrupt watchdog", "task watchdog", "other watchdog", "deep sleep",
                                "brownout (power supply dipped)", "SDIO"};
     int r = (int)esp_reset_reason();
-    Serial.printf("\njeSDR companion v%s %s, last restart: %s\n", FW_VERSION, PIOENV,
+    Serial.printf("\njeSDR companion v%s %s, built " __DATE__ " " __TIME__ ", last restart: %s\n", FW_VERSION, PIOENV,
                   r >= 0 && r < (int)(sizeof RR / sizeof RR[0]) ? RR[r] : "?");
   }
   loadSettings();
@@ -30,13 +30,20 @@ uint32_t coreBegin() {
 // Wi-Fi and the tasks for the radio links (TCI, console, spots); waits up to 8 s for Wi-Fi
 void coreStartNetwork() {
   if (DEMO_MODE) return;
+  if (!myCall[0] && S.call.length()) strlcpy(myCall, S.call.c_str(), sizeof myCall);   // until jeSDR says otherwise
+  if (!myGrid[0] && S.grid.length()) strlcpy(myGrid, S.grid.c_str(), sizeof myGrid);
   Serial.printf("[boot] starting Wi-Fi (%s)\n", wifiConfigured() ? "set up" : "not set up yet");
   startNetwork();
   Serial.println("[boot] Wi-Fi started");
-  xTaskCreatePinnedToCore(tciTask, "tci", 6144, nullptr, 1, &tciTaskH, 0);
-  xTaskCreatePinnedToCore(consoleTask, "console", 5120, nullptr, 1, &conTaskH, 0);   // 4096 left under 700 bytes spare
+  if (hpsdrMode()) {                                // an HPSDR radio, directly: none of jeSDR's links
+    Serial.println("[boot] radio: HPSDR P1, directly (no jeSDR)");
+    hp::begin();
+  } else {
+    xTaskCreatePinnedToCore(tciTask, "tci", 6144, nullptr, 1, &tciTaskH, 0);
+    xTaskCreatePinnedToCore(consoleTask, "console", 5120, nullptr, 1, &conTaskH, 0);   // 4096 left under 700 bytes spare
+    logBegin();                                     // jeSDR's logbook (connects only when used)
+  }
   xTaskCreatePinnedToCore(spotTask, "spots", lowMem() ? 7168 : 12288, nullptr, 1, &spotTaskH, 0);
-  logBegin();                                       // jeSDR's logbook (connects only when used)
   uint32_t t1 = millis();
   while (wifiConfigured() && WiFi.status() != WL_CONNECTED && millis() - t1 < 8000) delay(100);
 }
@@ -46,10 +53,16 @@ void coreLoop() {
   bool cw = isCwMode();
   if (wasCw && !cw && cwOn) { cwOn = false; updateIqWanted(); scopeReset = true; dCtl = true; }
   wasCw = cw;
+  static bool wasFtx = false;                     // into or out of FT8 / FT4 / FT2 (core/controls.h)
+  if (!DEMO_MODE && rig.online && isFtxMode() != wasFtx) { wasFtx = isFtxMode(); ftxPrepare(wasFtx); }
   static uint32_t memAt = 0;
   if (millis() - memAt > 60000) { memAt = millis(); memReport("running"); }
   pollSerialCmd();
   pollWeb();
+#if !defined(UI_TAB5)
+  if (volSaveAt && millis() - volSaveAt > 2000) { volSaveAt = 0; saveSettings(); }   // (the Tab5's screen loop does this)
+#endif
+  if (radioRestartAt && millis() > radioRestartAt) { saveSettings(); Serial.println("[boot] radio changed: restarting"); delay(100); ESP.restart(); }
 
   // every screen: TX, SWR and the guards must be seen wherever the operator is
   if (uiRigPollAllowed()) pollRig();
@@ -69,8 +82,9 @@ void coreLoop() {
     if (millis() - at >= 10000) {
       uint32_t n = iqSamples, secs = at ? (millis() - at) / 1000 : 0;
       if (secs && n != lastN)
-        Serial.printf("[iq] %lu samples/s (jeSDR sends %lu), socket backlog up to %d KB\n",
-                      (unsigned long)((n - lastN) / secs), (unsigned long)iqRate, tciBacklogMax / 1024);
+        Serial.printf("[iq] %lu samples/s (the radio sends %lu), socket backlog up to %d KB%s\n",
+                      (unsigned long)((n - lastN) / secs), (unsigned long)iqRate, tciBacklogMax / 1024,
+                      hpsdrMode() ? (String(", ") + hp::lost + " packets lost").c_str() : "");
       at = millis(); lastN = n; tciBacklogMax = 0;
     }
   }

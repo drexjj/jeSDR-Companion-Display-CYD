@@ -6,9 +6,18 @@
 // ============================================================================
 bool isCwMode() { return !strncmp(curMode(), "CW", 2); }
 bool isDigMode() { const char* m = curMode(); return !strncmp(m, "DIG", 3) || isJeOnlyMode(m); }
+bool isFtxMode() { const char* m = curMode(); return !strcmp(m, "FT8") || !strcmp(m, "FT4") || !strcmp(m, "FT2"); }
+#if defined(UI_TAB5)
+int modeFamily() { return isCwMode() ? 1 : (isFtxMode() ? 3 : (isDigMode() ? 2 : 0)); }   // FTx: its own pages
+const Page* curPages() { return isCwMode() ? PAGES_CW : (isFtxMode() ? PAGES_FTX : (isDigMode() ? PAGES_DIG : PAGES_STD)); }
+int nPages() { return curPages() == PAGES_FTX ? 3 : NPAGES; }
+#else
 int modeFamily() { return isCwMode() ? 1 : (isDigMode() ? 2 : 0); }
 const Page* curPages() { return isCwMode() ? PAGES_CW : (isDigMode() ? PAGES_DIG : PAGES_STD); }
-bool isFtxMode() { const char* m = curMode(); return !strcmp(m, "FT8") || !strcmp(m, "FT4") || !strcmp(m, "FT2"); }
+int nPages() { return NPAGES; }
+#endif
+// the page showing (pageIdx is put back to 0 when the mode family changes; until then, stay inside)
+const Page& curPage() { return curPages()[pageIdx % nPages()]; }
 // the keyboard-to-keyboard digital modes (text panels on the Tab5)
 bool isDigiTextMode() { const char* m = curMode(); return !strcmp(m, "RTTY") || !strcmp(m, "PSK") || !strcmp(m, "JTTY") || !strcmp(m, "JS8"); }
 // The control in tile i of a page. The FT8 decodes tile is only there in FT8, FT4 and FT2: in
@@ -30,7 +39,12 @@ int ft8Count = 0;                // decodes in the list (filled by the WSJT-X UD
 bool ft8Unseen = false;          // new decodes since the list was last opened
 bool scopeReset = false;
 bool iqPaused = false;                    // true while an update needs the memory and bandwidth
-void updateIqWanted() { iqWanted = (S.wf || cwOn) && !iqPaused; }
+void updateIqWanted() {
+#if defined(UI_TAB5)
+  if (isFtxMode()) { iqWanted = false; return; }  // FTx shows the slot map, not the waterfall: no IQ needed
+#endif
+  iqWanted = (S.wf || cwOn) && !iqPaused;
+}
 int cwWpm() { return (int)lroundf(1200.0f / (cwDitBlocks * CW_BLOCK_MS)); }
 
 bool rigHas(const String& list, const char* name) {
@@ -79,6 +93,14 @@ void speakerVolSync() {                         // once a second, and at start-u
 
 bool ctlSupported(int id) {
   const Ctl& c = CTL[id];
+  if (hpsdrMode()) {                              // HPSDR: IF GAIN is the HL2's LNA gain; the rest is ours
+    if (id == C_IFG || id == C_DRIVE || id == C_WPM) return true;
+#if defined(HAL_AUDIO_TAB5)
+    if (id == C_AGC || id == C_FILTER || id == C_MIC) return true;
+    if (id == C_VOL) return volIsSpeaker();
+#endif
+    return false;
+  }
   if (id == C_VOL && volIsSpeaker()) return true;
   // in jeSDR's own data modes the filter belongs to the decoder; a Hamlib "M USB <width>"
   // would also drop the radio out of FT8
@@ -164,6 +186,14 @@ bool ctlActive(int id) {
 }
 
 void ctlSendLevel(int id) {
+  if (hpsdrMode() && id != C_VOL) {               // the HL2's LNA: 0..100 here = -12..+48 dB
+    const Ctl& h = CTL[id];
+    if (id == C_IFG) hp::setLna((int)lroundf(h.value * 60 / 100));
+    else if (id == C_DRIVE) { S.driveHp = constrain((int)lroundf(h.value * 100), 0, 100); hp::setDrive(S.driveHp); volSaveAt = millis(); }
+    else if (id == C_MIC)   { S.micHp = constrain((int)lroundf(h.value * 100), 0, 100); volSaveAt = millis(); }
+    else if (id == C_WPM)   { S.wpmHp = constrain((int)lroundf(h.value), 5, 50); hp::wpm = S.wpmHp; volSaveAt = millis(); }
+    return;
+  }
   Ctl& c = CTL[id];
   if (id == C_VOL && volIsSpeaker()) {            // the Tab5's speaker, not the radio
     spkVol() = constrain((int)lroundf(c.value * 20) * 5, 0, 100);
@@ -302,9 +332,13 @@ void discoverCaps() {
   if (lastTry && millis() - lastTry < 5000) return;
   lastTry = millis();
   String r[1];
-  RigResult a = rigQuery("L ?", r, 1);
+  // jeSDR's rigctld lists them under the get commands ("l ?", "u ?"); Hamlib's own rigctld takes
+  // the capital forms, so those are the fallback
+  RigResult a = rigQuery("l ?", r, 1);
+  if (a == RIG_ERR) a = rigQuery("L ?", r, 1);
   if (a == RIG_OK) rigLevels = r[0];
-  RigResult b = rigQuery("U ?", r, 1);
+  RigResult b = rigQuery("u ?", r, 1);
+  if (b == RIG_ERR) b = rigQuery("U ?", r, 1);
   if (b == RIG_OK) rigFuncs = r[0];
   if (a == RIG_TIMEOUT || b == RIG_TIMEOUT) return;          // try again
   capsKnown = (a == RIG_OK && b == RIG_OK);
@@ -325,7 +359,7 @@ void discoverCaps() {
 void pollNextCtl() {
   static uint8_t rr = 0;
   int list[8], n = 0;
-  const Page& pg = curPages()[pageIdx];
+  const Page& pg = curPage();
   for (int i = 0; i < 4; i++) if (pageCtl(pg, i) >= 0) list[n++] = pageCtl(pg, i);
   const int extra[] = {C_NR, C_NB, C_AGC, C_SPLIT};
   for (int e : extra) {
@@ -355,6 +389,48 @@ void demoControls() {
 
 // A tap on a control that switches or steps something in the radio (everything but the
 // adjustable levels and the controls that open a screen). Shared by every screen version.
+// FT8 / FT4 / FT2: the settings that get in the way. jeSDR itself already bypasses NR, the auto
+// notch, the RX equalizer, the TX compressor and equalizer and CESSB in these modes, and its
+// squelch works in FM only. What still matters: the noise blanker (it works on the raw IQ, before
+// the decoder sees it) and RIT, XIT and split (they move the receive or transmit frequency away
+// from the dial and the slot you picked). Going into FTx they're turned off, and NR too (so the
+// tile says so); NR and NB come back as they were when you leave FTx.
+void ftxPrepare(bool entering) {
+  static bool saved = false, nbWas = false;
+  static float nrWas = 0;
+  Ctl &nr = CTL[C_NR], &nb = CTL[C_NB];
+  char cmd[48];
+  if (entering) {
+    saved = true;
+    nrWas = nr.known ? nr.value : 0;
+    nbWas = nb.known && nb.on;
+    nr.value = 0; nr.on = false; nr.known = true;
+    rigSet("L NR 0.00");
+    nb.on = false; nb.known = true;
+    rigSet("U NB 0");
+    if (tciUp) {
+      tciQueue("rit_enable:0,false;");
+      tciQueue("xit_enable:0,false;");
+    }
+    CTL[C_RIT].on = CTL[C_XIT].on = false;
+    if (CTL[C_SPLIT].on || splitTxHz) {
+      rigSet("S 0 VFOA");
+      CTL[C_SPLIT].on = false; splitTxHz = 0; splitFromSpot = false;
+    }
+    Serial.println("[ftx] NR off, NB off, RIT / XIT off, split off");
+  } else if (saved) {
+    saved = false;
+    if (nrWas > 0) {
+      nr.value = nrWas; nr.on = true;
+      snprintf(cmd, sizeof cmd, "L NR %.2f", nrWas / nr.maxV);
+      rigSet(cmd);
+    }
+    if (nbWas) { nb.on = true; rigSet("U NB 1"); }
+    Serial.printf("[ftx] back: NR %d, NB %s\n", (int)lroundf(nrWas), nbWas ? "on" : "off");
+  }
+  dCtl = dSub = true;
+}
+
 void ctlToggle(int id) {
   if (id < 0 || !ctlSupported(id)) return;
   Ctl& c = CTL[id];
@@ -376,6 +452,7 @@ void ctlToggle(int id) {
       while (i < 4 && seq[i] != (int)c.value) i++;
       c.value = seq[(i + 1) % 4];
       c.known = true;
+      if (hpsdrMode()) { S.agcHp = (uint8_t)c.value; saveSettings(); dCtl = true; break; }   // our own AGC (hp_demod.h)
       snprintf(cmd, sizeof cmd, "L AGC %d", (int)c.value);
       rigSet(cmd);
       break;
@@ -386,6 +463,7 @@ void ctlToggle(int id) {
       int i = 0;
       while (i < n && p[i] <= rig.passband) i++;
       rig.passband = p[i % n];
+      if (hpsdrMode()) { dSub = dCtl = dScope = true; break; }   // our own filter (hp_demod.h)
       snprintf(cmd, sizeof cmd, "M %s %d", rig.mode, rig.passband);
       rigSet(cmd);
       break;

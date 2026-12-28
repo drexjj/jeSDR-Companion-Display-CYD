@@ -54,6 +54,10 @@
 #include <math.h>
 #include <time.h>
 #include "config.h"
+#if defined(BOARD_TAB5)
+#include <esp_heap_caps.h>
+#include <mbedtls/platform.h>
+#endif
 #if defined(UI_TAB5)
 #include "ui_tab5/hal.h"         // M5Unified / M5GFX
 #else
@@ -77,6 +81,7 @@
 #include "core/rigctld.h"
 #include "core/tci.h"
 #include "core/cw_decoder.h"
+#include "core/hpsdr.h"     // HPSDR P1 radios (Hermes Lite 2...), directly
 #include "core/controls.h"
 #include "core/console.h"
 #include "core/spots.h"
@@ -123,7 +128,21 @@
 #include "ui/app.h"
 #endif
 
+#if defined(BOARD_TAB5)
+// As the Tab5's core is built, every HTTPS session (about 40 KB: the audio link and the logbook
+// link stay open) lives in the internal RAM, which Wi-Fi, the sockets and the IQ stream's buffers
+// also need: with two sessions open it ran down to a few KB and HTTPS and the console failed.
+// The TLS buffers go to the 32 MB PSRAM first instead (what Espressif's MBEDTLS_EXTERNAL_MEM_ALLOC
+// option does), set before the first TLS session.
+void* tlsCalloc(size_t n, size_t size) {
+  return heap_caps_calloc_prefer(n, size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+#endif
+
 void setup() {
+#if defined(BOARD_TAB5)
+  if (psramFound()) mbedtls_platform_set_calloc_free(tlsCalloc, free);
+#endif
   uint32_t maint = coreBegin();
   uiSetup(maint);
 }

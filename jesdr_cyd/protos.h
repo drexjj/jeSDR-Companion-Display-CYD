@@ -380,3 +380,12 @@ void uiSetup(uint32_t maint);
 void uiLoop();
 void ctlToggle(int id);
 int macroRun(int i);
+bool hpsdrMode();
+void hpAudioIq(float I, float Q);                   // (web_audio.h) HPSDR receive audio
+extern uint32_t volSaveAt;                          // (core/controls.h) settings changed: save shortly
+bool hpPttWanted();                                 // (web_audio.h) HPSDR transmit: PTT held on the screen
+void hpTxKeyed(bool on);                            //   microphone on / speaker off
+void hpTxFill(int16_t* I, int16_t* Q, int n);       //   the next n TX IQ samples, 48 kHz                                   // (core/hpsdr.h) talking to an HPSDR P1 radio directly
+namespace hp { void tune(uint32_t hz); void setLna(int v); void begin(); extern char boardName[24]; extern volatile bool streaming;
+               void setDrive(int pct); void cwSend(const char* t); void cwStop(); void keyManual(bool on);
+               void txAbort(const char* why); bool txBusy(); extern volatile int wpm; }

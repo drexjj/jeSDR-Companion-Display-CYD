@@ -20,6 +20,7 @@ void setOnline(bool on) {
 }
 
 bool rigConnect() {
+  if (hpsdrMode()) return false;                  // an HPSDR radio has no rigctld
   if (rc.connected()) return true;
   if (millis() - rigLastTry < 3000) return false;
   rigLastTry = millis();
@@ -94,6 +95,7 @@ void setFreq(uint32_t f) {
   localTuneAt = millis();
   int b = bandIndex(f);
   if (b >= 0) bandMem[b] = f;
+  if (hpsdrMode()) { hp::tune(f); dHeader = dScope = true; return; }   // straight to the radio's NCO
   char cmd[24];
   snprintf(cmd, sizeof cmd, "F %lu", (unsigned long)f);
   rigSet(cmd);
@@ -109,6 +111,14 @@ uint32_t modeWantAt = 0;
 uint8_t modeRetries = 0;
 
 void setMode(const char* m) {
+  if (hpsdrMode()) {                              // the display demodulates (web_audio.h): the mode is ours
+    if (isJeOnlyMode(m)) return;                  // FT8, RTTY, RADE... are jeSDR's own
+    strncpy(rig.mode, m, sizeof rig.mode - 1);
+    jmode[0] = 0;
+    rig.passband = !strncmp(m, "CW", 2) ? 500 : !strcmp(m, "AM") ? 6000 : !strcmp(m, "FM") ? 10000 : 2700;
+    dHeader = dSub = dCtl = dScope = true;
+    return;
+  }
   if (DEMO_MODE || consoleOk) {                   // jeSDR console: every mode, FT8 included
     strncpy(modeWant, m, sizeof modeWant - 1);
     modeWantAt = millis();
@@ -154,6 +164,7 @@ void pollRig() {
   last = millis();
 
   if (DEMO_MODE) { simulateMeter(); return; }
+  if (hpsdrMode()) return;                        // the HPSDR task keeps rig.online (core/hpsdr.h)
   if (WiFi.status() != WL_CONNECTED) { setOnline(false); return; }
   if (!rc.connected()) {
     setOnline(false);

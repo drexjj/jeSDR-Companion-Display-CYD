@@ -263,7 +263,7 @@ What a tap does depends on the control:
 - **MACRO**: opens the full-screen macros for the current mode (see Macros below).
 - **LOG**: opens jeSDR's logbook on a new contact (see Logbook below). On the Tab5, LOG is in the
   bottom row and this tile is **CONDITIONS** (solar flux; opens the Conditions page).
-- **FT8**: opens the decode list. The tile shows the number of decodes and turns green when new ones arrive.
+- **FTx DECODES** (FTx on the smaller boards): opens the FT8/FT4/FT2 decode list. The tile shows the number of decodes and turns green when new ones arrive.
 - **CW DEC**: turns the CW decoder on or off. While it is on, the tile shows the decoded speed.
 - **On/off controls** (NB, NOTCH, SPLIT, CESSB): a tap toggles them. The tile turns green
   (or amber for SPLIT) when on. CESSB (controlled-envelope SSB, for more average power on USB and
@@ -359,7 +359,7 @@ jeSDR's "logged" notices (on boards without PSRAM only over HTTP, so the spot fe
 jeSDR decodes FT8, FT4 and FT2 on the radio, but only while the radio is in that mode. The display
 shows those decodes. It doesn't decode them itself.
 
-1. Tap the **FT8** tile to open the decode list.
+1. Tap the **FTx DECODES** tile (**FTx** on the smaller boards) to open the decode list.
 2. Tap **FT8**, **FT4** or **FT2** along the bottom of the list. This puts the radio in that mode through
    jeSDR's console. You can also choose the mode from the MODE sheet.
 3. Decodes appear at the end of each period (15 s for FT8, 7.5 s for FT4).

@@ -41,7 +41,9 @@ input[type=checkbox]{width:auto;justify-self:start}
   <label id=netsl style="display:none">Networks found<select id=nets onchange="pickNet()"></select></label>
   <label>Wi-Fi password<input id=pass type=password placeholder="leave empty to keep the current one" autocomplete=new-password></label>
   <label>Open network<input id=open type=checkbox></label>
-  <label>Radio IP<input id=host placeholder="192.168.1.50"></label>
+  <label id=radiol>Radio<select id=radio><option value=0>jeSDR</option><option value=1>Hermes Lite 2 / HPSDR P1, directly</option></select></label>
+  <label id=smcall style="display:none">S-meter offset, dB<input id=smcal type=number min=-40 max=40 step=1></label>
+  <label>Radio IP<input id=host placeholder="192.168.1.50 (HPSDR: empty finds it)"></label>
   <label>Rotation<select id=rot>
     <option value=1>Landscape</option><option value=3>Landscape flip</option>
     <option value=0>Portrait</option><option value=2>Portrait flip</option></select></label>
@@ -50,7 +52,7 @@ input[type=checkbox]{width:auto;justify-self:start}
   <label>Waterfall<input id=wf type=checkbox></label>
   <label>Span<select id=span>
     <option value=48000>48 kHz</option><option value=24000>24 kHz</option>
-    <option value=12000>12 kHz</option><option value=6000>6 kHz</option></select></label>
+    <option value=12000>12 kHz</option><option value=6000>6 kHz</option><option value=96000 id=span96>96 kHz</option></select></label>
   <label>Flip IQ<input id=iqinv type=checkbox></label>
   <label>Peak hold<select id=peak><option value=0>Off</option><option value=1>1 s</option>
     <option value=2>2 s</option><option value=3>3 s</option><option value=4>5 s</option></select></label>
@@ -151,7 +153,7 @@ function savePng(){const c=document.createElement('canvas');c.width=img.naturalW
   a.href=c.toDataURL('image/png');a.click();}
 async function load(){
   try{const s=await (await fetch('/api/settings')).json();
-    $('ssid').value=s.ssid;$('host').value=s.host;$('rot').value=s.rot;
+    $('ssid').value=s.ssid;$('host').value=s.host;$('rot').value=s.rot;$('radio').value=s.radio||0;$('radiol').style.display=s.hpsdrok?'':'none';$('span96').style.display=s.radio==1?'':'none';$('smcall').style.display=s.radio==1?'':'none';$('smcal').value=s.smcal||0;
     $('invert').checked=s.invert;$('swaprb').checked=!!s.swaprb;
     document.querySelectorAll('.popt').forEach(e=>{e.style.display=s.panelopts===false?'none':'';});$('wf').checked=s.wf;$('span').value=s.span;$('iqinv').checked=s.iqinv;
     ['peak','wfblk','wfcon','bplan'].forEach(k=>{if(s[k]!==undefined)$(k).value=s[k];});$('miles').value=s.miles?'1':'0';
@@ -183,7 +185,7 @@ function pickNet(){const o=$('nets').selectedOptions[0];if(!o||!o.value)return;$
   $('open').checked=o.dataset.open==='true';$('pass').value='';$('pass').focus();}
 async function saveSettings(){
   const f=new URLSearchParams();
-  f.set('ssid',$('ssid').value.trim());f.set('host',$('host').value.trim());
+  f.set('ssid',$('ssid').value.trim());f.set('host',$('host').value.trim());f.set('radio',$('radio').value);f.set('smcal',$('smcal').value||0);
   if($('open').checked)f.set('open','1');else if($('pass').value)f.set('pass',$('pass').value);
   f.set('rot',$('rot').value);f.set('invert',$('invert').checked?'1':'0');f.set('swaprb',$('swaprb').checked?'1':'0');f.set('wf',$('wf').checked?'1':'0');
   f.set('span',$('span').value);f.set('iqinv',$('iqinv').checked?'1':'0');

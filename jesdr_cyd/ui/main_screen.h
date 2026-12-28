@@ -391,7 +391,7 @@ void drawNav() {
 }
 
 void drawCtlRow() {
-  const Page& pg = curPages()[pageIdx];
+  const Page& pg = curPage();
   int y = L.ctlY, h = L.ctlH, cy = y + h / 2 + 4;
   for (int i = 0; i < 4; i++) {
     int id = pageCtl(pg, i);

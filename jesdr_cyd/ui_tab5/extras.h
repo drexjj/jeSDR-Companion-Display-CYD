@@ -9,6 +9,13 @@ namespace t5 {
 // ---- push to talk: hold the PTT button in the top bar (voice modes, guards apply) ----
 bool pttHeld = false;
 void pttPress() {
+  if (hpsdrMode() && isCwMode()) {                // HPSDR, CW: KEY (hold for a carrier: tuning)
+    char why[48];
+    if (!txAllowed(why, sizeof why)) { guardNotice(why); return; }
+    hp::keyManual(true);
+    pttHeld = true;
+    return;
+  }
   if (!webAudioUp()) { guardNotice("PTT: radio audio isn't connected"); return; }
   const char* m = curMode();
   static const char* NOT_VOICE[] = {"CW", "CWR", "FT8", "FT4", "FT2", "JTTY", "RTTY", "PSK31"};
@@ -19,7 +26,7 @@ void pttPress() {
   webAudioPtt(true);
   pttHeld = true;
 }
-void pttRelease() { if (pttHeld) { webAudioPtt(false); pttHeld = false; } }
+void pttRelease() { if (pttHeld) { webAudioPtt(false); if (hpsdrMode()) hp::keyManual(false); pttHeld = false; } }
 
 // ---- dimming: after S.dim minutes without a touch the backlight drops; a touch wakes it ----
 void dimPollT5() {

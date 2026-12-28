@@ -99,6 +99,20 @@ void modeLower(char* out, int cap) {
 
 // send text in the current mode (macro or typed)
 void macroSendText(const char* text) {
+  if (hpsdrMode()) {                              // an HPSDR radio: CW from the display's own keyer
+    char why[48];
+    if (macroSet() != MS_CW) { setMacroStatus("this needs jeSDR (CW works here)"); return; }
+    if (!txAllowed(why, sizeof why)) { setMacroStatus(why); return; }
+    char up[130];
+    int k = 0;
+    for (const char* p = text; *p && k < 129; p++) up[k++] = toupper(*p);
+    up[k] = 0;
+    hp::cwSend(up);
+    char t[64];
+    snprintf(t, sizeof t, "sending %d wpm: %.40s", (int)hp::wpm, up);
+    setMacroStatus(t);
+    return;
+  }
   if (!DEMO_MODE && !consoleOk) { setMacroStatus("jeSDR console not reachable"); return; }
   char why[48];
   if (!txAllowed(why, sizeof why)) { setMacroStatus(why); return; }
@@ -124,12 +138,14 @@ void macroSendText(const char* text) {
 }
 
 void macroCommand(const char* cmd, const char* status) {
+  if (hpsdrMode()) { setMacroStatus("this needs jeSDR"); return; }
   if (!DEMO_MODE && !consoleOk) { setMacroStatus("jeSDR console not reachable"); return; }
   if (!DEMO_MODE) consoleQueue(cmd);
   setMacroStatus(status);
 }
 
 void macroStop() {
+  if (hpsdrMode()) { hp::cwStop(); webAudioPtt(false); setMacroStatus("stopped"); return; }
   char cmd[24], m[8];
   switch (macroSet()) {
     case MS_CW:    strcpy(cmd, "cwstop"); break;

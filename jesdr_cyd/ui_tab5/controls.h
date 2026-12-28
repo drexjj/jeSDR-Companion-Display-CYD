@@ -5,11 +5,15 @@
 
 namespace t5 {
 const int TILE_Y = BODY_Y + BODY_H, TILE_W = (W - 6 * 12) / 5;
+// FT8 / FT4 / FT2 have no bottom button row (tuning, span and the rest aren't used there): the
+// tiles move down into its place and the FTx screen gets their room
+bool ftxLayout() { return isFtxMode() && digiLayout(); }
+int tileY() { return ftxLayout() ? H - TILE_H : TILE_Y; }
 
 int tileX(int i) { return 12 + i * (TILE_W + 12); }
 
 void drawTile(int i, const char* cap, const char* val, uint16_t edge, uint16_t fill, uint16_t valCol) {
-  int x = tileX(i), y = TILE_Y + 6, h = TILE_H - 12;
+  int x = tileX(i), y = tileY() + 6, h = TILE_H - 12;
   tft.fillRoundRect(x, y, TILE_W, h, 12, fill);
   tft.drawRoundRect(x, y, TILE_W, h, 12, edge);
   tft.setFont(&fonts::FreeSans12pt7b);
@@ -23,11 +27,11 @@ void drawTile(int i, const char* cap, const char* val, uint16_t edge, uint16_t f
 }
 
 void drawTiles() {
-  tft.fillRect(0, TILE_Y, W, TILE_H, BG);
-  const ::Page& pg = curPages()[pageIdx];
+  tft.fillRect(0, tileY(), W, TILE_H, BG);
+  const ::Page& pg = curPage();
   for (int i = 0; i < 4; i++) {
     int id = pageCtl(pg, i);
-    if (id < 0) { int x = tileX(i); tft.drawRoundRect(x, TILE_Y + 6, TILE_W, TILE_H - 12, 12, EDGE); continue; }
+    if (id < 0) { int x = tileX(i); tft.drawRoundRect(x, tileY() + 6, TILE_W, TILE_H - 12, 12, EDGE); continue; }
     bool sup = ctlSupported(id), act = ctlActive(id), sel = panelCtl == id;
     CtlKind k = CTL[id].kind;
     uint16_t on = (k == K_FUNC || k == K_TCIFUNC || k == K_LOCAL || k == K_ACTION || k == K_CYCLE || k == K_CONFLAG) ? GREEN : AMBER;
@@ -35,9 +39,9 @@ void drawTiles() {
              sel ? EDGE : PANEL, !sup ? EDGE : (act ? on : TEXT));
   }
   drawTile(4, "PAGE", pg.name, ACCENT, PANEL, ACCENT);
-  int x = tileX(4) + TILE_W / 2 - (NPAGES - 1) * 9;   // page dots
-  for (int p = 0; p < NPAGES; p++)
-    tft.fillCircle(x + p * 18, TILE_Y + TILE_H - 22, 5, p == pageIdx ? ACCENT : EDGE);
+  int np = nPages(), x = tileX(4) + TILE_W / 2 - (np - 1) * 9;   // one dot per page
+  for (int p = 0; p < np; p++)
+    tft.fillCircle(x + p * 18, tileY() + TILE_H - 22, 5, p == pageIdx % np ? ACCENT : EDGE);
 }
 
 // ---- the adjust panel (over the spectrum and waterfall) ----
@@ -100,7 +104,7 @@ void drawPanel() {
 // true when the panel took the touch (down: first contact; else a drag)
 bool panelTouch(int x, int y, bool down) {
   int id = panelCtl;
-  if (id < 0 || !inScope(y)) return false;
+  if (id < 0 || y < SC_Y || y >= SC_Y + SC_H) return false;   // the panel's whole area
   panelTouched = millis();
   R b = pnBar();
   if (down) {
@@ -119,11 +123,11 @@ void showNote(const char* s) { strncpy(t5Note, s, sizeof t5Note - 1); t5NoteAt =
 
 // a tap on the tile row; true when it was there
 bool tilesPress(int x, int y) {
-  if (y < TILE_Y || y >= TILE_Y + TILE_H) return false;
+  if (y < tileY() || y >= tileY() + TILE_H) return false;
   int i = (x - 12) / (TILE_W + 12);
   if (i < 0 || i > 4) return true;
-  if (i == 4) { closePanel(); scopeRedraw = true; pageIdx = (pageIdx + 1) % NPAGES; drawTiles(); return true; }
-  int id = pageCtl(curPages()[pageIdx], i);
+  if (i == 4) { closePanel(); scopeRedraw = true; pageIdx = (pageIdx + 1) % nPages(); drawTiles(); return true; }
+  int id = pageCtl(curPage(), i);
   if (id < 0 || !ctlSupported(id)) return true;
   switch (CTL[id].kind) {
     case K_LEVEL: case K_OFFSET: case K_CONSOLE:

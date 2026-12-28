@@ -9,8 +9,15 @@ char knobMsg[64] = "";                          // why the tuning knob isn't run
 // ============================================================================
 // Settings (NVS)
 // ============================================================================
-const uint32_t SPANS[] = {48000, 24000, 12000, 6000};
+// 96 kHz: HPSDR radios only (the HL2 then streams at 96 kHz); jeSDR's IQ stream is 48 kHz wide.
+// (Added at the end so a saved span keeps its meaning.)
+const uint32_t SPANS[] = {48000, 24000, 12000, 6000, 96000};
 const int NSPANS = sizeof(SPANS) / sizeof(SPANS[0]);
+bool spanOk(int i) { return SPANS[i] <= 48000 || hpsdrMode(); }
+int nextSpan(int i) {                             // the span a tap on SPAN goes to
+  for (int k = 1; k <= NSPANS; k++) { int j = (i + k) % NSPANS; if (spanOk(j)) return j; }
+  return 0;
+}
 const uint8_t ROT_ORDER[] = {1, 3, 0, 2};
 // default FT macros (free text, sent with "ft8 text"); editable on the display and the web page
 const char* FTM_DEFAULT[4] = {"TNX|TNX 73 GL", "QRZ|QRZ {MYCALL}", "QRT|QRT 73", "TEST|TEST {MYCALL}"};
@@ -18,6 +25,7 @@ const char* rotName(uint8_t r) {
   switch (r) { case 0: return "Portrait"; case 2: return "Portrait flip"; case 3: return "Landscape flip"; default: return "Landscape"; }
 }
 
+enum { RADIO_JESDR = 0, RADIO_HPSDR1 = 1 };   // SETUP's "Radio"
 struct Settings {
   String ssid, pass, host;
   uint8_t rot = 1;
@@ -42,6 +50,14 @@ struct Settings {
   bool night = false;       // red night theme
   bool solar = true;        // solar and band conditions from hamqsl.com
   bool knob = false;        // tuning knob (rotary encoder) on
+  uint8_t radio = 0;        // what the display talks to: RADIO_JESDR, or RADIO_HPSDR1 (a Hermes Lite 2 etc., directly)
+  uint8_t agcHp = 5;        // HPSDR: the display's own AGC (2 FAST, 5 MED, 3 SLOW, 0 OFF)
+  uint8_t driveHp = 50;     // HPSDR: TX drive, %
+  uint8_t micHp = 50;       // HPSDR: microphone gain, % (-10..+30 dB)
+  uint8_t wpmHp = 20;       // HPSDR: the keyer's speed
+  int8_t smCal = 0;         // HPSDR: S-meter offset, dB (to match a known signal)
+  String call, grid;        // the station call and grid, kept here too (jeSDR keeps its own)
+  bool usbPwr = false;      // Tab5: 5 V on the USB-A port (a USB knob, keyboard or mouse); off saves power and heat
   int8_t knA = KNOB_A, knB = KNOB_B, knSw = KNOB_SW;   // its pins (-1 = none)
   uint8_t knDiv = 0;        // encoder steps per click: index into KNOB_DIV
   uint8_t usbDiv = 2;       // Tab5 USB knob: key reports per click (many knobs send two)
@@ -125,6 +141,16 @@ void loadSettings() {
   S.night     = prefs.getBool("night", false);
   S.solar     = prefs.getBool("solar", true);
   S.knob      = prefs.getBool("knob", false);
+  S.usbPwr    = prefs.getBool("usbPwr", false);
+  S.radio     = min((int)prefs.getUChar("radio", 0), 1);
+  S.agcHp     = prefs.getUChar("agcHp", 5);
+  S.driveHp   = min((int)prefs.getUChar("driveHp", 50), 100);
+  S.micHp     = min((int)prefs.getUChar("micHp", 50), 100);
+  S.wpmHp     = constrain((int)prefs.getUChar("wpmHp", 20), 5, 50);
+  S.smCal     = constrain((int)prefs.getChar("smCal", 0), -40, 40);
+  S.call      = prefs.getString("mycall", "");
+  S.grid      = prefs.getString("mygrid", "");
+  if (S.agcHp != 0 && S.agcHp != 2 && S.agcHp != 3 && S.agcHp != 5) S.agcHp = 5;
   S.knA       = prefs.getChar("knA", KNOB_A);
   S.knB       = prefs.getChar("knB", KNOB_B);
   S.knSw      = prefs.getChar("knS", KNOB_SW);
@@ -148,6 +174,7 @@ void loadSettings() {
   prefs.end();
   if (S.rot > 3) S.rot = 1;
   if (S.spanIdx >= NSPANS) S.spanIdx = 1;
+  if (SPANS[S.spanIdx] > 48000 && S.radio != RADIO_HPSDR1) S.spanIdx = 0;   // (96 kHz: HPSDR only)
   if (S.peakIdx > 4) S.peakIdx = 2;
   if (S.wfBlk > 5) S.wfBlk = 2;
   if (S.wfCon > 3) S.wfCon = 2;
@@ -182,6 +209,15 @@ void saveSettings() {
   prefs.putBool("night", S.night);
   prefs.putBool("solar", S.solar);
   prefs.putBool("knob", S.knob);
+  prefs.putBool("usbPwr", S.usbPwr);
+  prefs.putUChar("radio", S.radio);
+  prefs.putUChar("agcHp", S.agcHp);
+  prefs.putUChar("driveHp", S.driveHp);
+  prefs.putUChar("micHp", S.micHp);
+  prefs.putUChar("wpmHp", S.wpmHp);
+  prefs.putChar("smCal", S.smCal);
+  prefs.putString("mycall", S.call);
+  prefs.putString("mygrid", S.grid);
   prefs.putChar("knA", S.knA);
   prefs.putChar("knB", S.knB);
   prefs.putChar("knS", S.knSw);

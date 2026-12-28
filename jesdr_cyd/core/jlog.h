@@ -257,7 +257,31 @@ Js8Msg jsMsg[JM_N];
 int jsMsgN = 0;
 char js8Note[64] = "";
 // FT8: jeSDR's transmitter (state frames twice a second) and its notes
-struct { bool txen, busy; int txhz; char dx[12], dxgrid[8], cur[40], note[48]; uint32_t noteAt, at; } ft8St;
+struct { bool txen, busy, txodd; int txhz; char dx[12], dxgrid[8], cur[40], note[48]; uint32_t noteAt, at; } ft8St;
+
+// The country and worked-before state jeSDR sends with each FT8 decode ("ft8" events), by call,
+// for the FTx panel's country column. In PSRAM, allocated on the first decode (never at start-up).
+struct FtCty { char call[12], cty[22]; int8_t wb; };
+const int FT_CTY_N = 64;
+FtCty* ftCty = nullptr;
+int ftCtyNext = 0;
+const FtCty* ftCtyFind(const char* call) {
+  if (!ftCty || !call[0]) return nullptr;
+  for (int i = 0; i < FT_CTY_N; i++) if (ftCty[i].call[0] && !strcasecmp(ftCty[i].call, call)) return &ftCty[i];
+  return nullptr;
+}
+void ftCtyPut(const char* call, const char* cty, int wb) {
+  if (!call[0]) return;
+  if (!ftCty) {
+    ftCty = (FtCty*)heap_caps_calloc(FT_CTY_N, sizeof(FtCty), MALLOC_CAP_SPIRAM);
+    if (!ftCty) ftCty = (FtCty*)calloc(FT_CTY_N, sizeof(FtCty));
+    if (!ftCty) return;
+  }
+  FtCty* e = (FtCty*)ftCtyFind(call);
+  if (!e) { e = &ftCty[ftCtyNext]; ftCtyNext = (ftCtyNext + 1) % FT_CTY_N; strlcpy(e->call, call, sizeof e->call); }
+  if (cty[0]) strlcpy(e->cty, cty, sizeof e->cty);
+  e->wb = (int8_t)wb;
+}
 struct { bool busy; int queued, hz; } rttySt, pskSt, jttySt;
 volatile uint32_t dgGen = 0;                   // bumped when anything above changed
 volatile bool dgLinked = false;                // the WebSocket is open (the panels' "live" mark)
@@ -310,6 +334,12 @@ void dgEvent(const String& f, const char* t) {
       if (jsonInt(f, "msgs", 1)) jsMsgN = 0;
     } else if (!strcmp(k, "err") || !strcmp(k, "info")) jsonStr(f, "text", js8Note, sizeof js8Note);
     else return;
+  } else if (!strcmp(t, "ft8")) {               // a decode: keep its country and worked-before state
+    char from[12], cty[22];
+    jsonStr(f, "from", from, sizeof from);
+    jsonStr(f, "cty", cty, sizeof cty);
+    ftCtyPut(from, cty, (int)jsonInt(f, "wb", -1));
+    return;                                       // the list itself comes from the UDP decodes
   } else if (!strcmp(t, "ft8_tx")) {
     jsonStr(f, "text", ft8St.cur, sizeof ft8St.cur);
     ft8St.busy = true;
@@ -334,11 +364,21 @@ void dgEvent(const String& f, const char* t) {
       b = jsonEnd(f, a);
       return true;
     };
+    // jeSDR sends its state on every change anywhere (meters, settings...): redraw the panels only
+    // when the digital parts shown here actually changed
+    auto snap = [&](char* o, size_t n) {
+      snprintf(o, n, "%d%d%d%d|%s|%s|%s|%d%d%d|%d%d%d|%d%d%d", ft8St.txen, ft8St.busy, ft8St.txodd, ft8St.txhz, ft8St.dx,
+               ft8St.dxgrid, ft8St.cur, rttySt.busy, rttySt.queued, rttySt.hz, pskSt.busy, pskSt.queued,
+               pskSt.hz, jttySt.busy, jttySt.queued, jttySt.hz);
+    };
+    char before[160], after[160];
+    snap(before, sizeof before);
     int a, b;
     if (obj("ft8", a, b)) {
       ft8St.txen = jsonInt(f, "txen", 0, a, b) != 0;
       ft8St.busy = jsonInt(f, "busy", 0, a, b) != 0;
       ft8St.txhz = (int)jsonInt(f, "txhz", 0, a, b);
+      ft8St.txodd = jsonInt(f, "txodd", 0, a, b) != 0;
       jsonStr(f, "dx", ft8St.dx, sizeof ft8St.dx, a, b);
       jsonStr(f, "dxgrid", ft8St.dxgrid, sizeof ft8St.dxgrid, a, b);
       jsonStr(f, "cur", ft8St.cur, sizeof ft8St.cur, a, b);
@@ -352,6 +392,8 @@ void dgEvent(const String& f, const char* t) {
     modem("rtty", rttySt);
     modem("psk", pskSt);
     modem("jtty", jttySt);
+    snap(after, sizeof after);
+    if (!strcmp(before, after)) return;
   } else return;
   dgGen++;
 }

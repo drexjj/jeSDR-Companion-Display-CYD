@@ -51,6 +51,7 @@ bool txInBand(char* why, int cap) {
 
 // called before any transmitting macro or ANSWER; false (with a reason) to refuse
 bool txAllowed(char* why, int cap) {
+  if (hpsdrMode() && !hp::streaming) { snprintf(why, cap, "the %s isn't connected", hp::boardName); return false; }
   if (!txInBand(why, cap)) return false;
   return true;
 }
@@ -66,6 +67,7 @@ void swrGuardPoll() {
   if (!overSince) { overSince = millis(); return; }
   if (millis() - overSince < 300) return;     // two readings over the limit
   tripped = true;
+  if (hpsdrMode()) hp::txAbort("TX stopped: SWR over the SETUP limit");
   macroStop();                                // stop whatever was sending
   webAudioPtt(false);
   if (!DEMO_MODE) rigSet("T 0");              // and drop PTT

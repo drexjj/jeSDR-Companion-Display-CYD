@@ -21,6 +21,8 @@
 
 #if defined(HAL_AUDIO_TAB5)
 #include "driver/i2s_std.h"
+#include "hp_demod.h"                            // HPSDR radios: the display demodulates their IQ
+#include "hp_mod.h"                              // and makes their TX IQ from the microphones
 
 namespace wa {
 constexpr int RATE = 16000;
@@ -53,9 +55,37 @@ void setStatus(const char* t) {
 }
 
 // ---- codecs (register values from M5Unified's Tab5 support) ----
-void reg(uint8_t addr, uint8_t r, uint8_t v) { lgfx::i2c::writeRegister8(I2C_PORT, addr, r, v, 0, 400000); }
+// Every write is checked and tried up to three times: after a restart that happened during a touch
+// read (SETUP's "Radio" restarts on a tap) the shared bus can drop the first transfers, and a codec
+// that missed its settings plays nothing.
+int regErrs = 0;
+bool reg(uint8_t addr, uint8_t r, uint8_t v) {
+  for (int t = 0; t < 3; t++) {
+    if (lgfx::i2c::writeRegister8(I2C_PORT, addr, r, v, 0, 400000).has_value()) return true;
+    delay(2);
+  }
+  regErrs++;
+  return false;
+}
+int rd8(uint8_t addr, uint8_t r) {             // -1: no answer
+  auto v = lgfx::i2c::readRegister8(I2C_PORT, addr, r, 400000);
+  return v.has_value() ? (int)v.value() : -1;
+}
+// what playing needs: the ES8388 powered with its DAC on and unmuted, the amplifier pin an output, on
+bool codecsOk(char* why = nullptr, size_t n = 0) {
+  int p = rd8(ES8388, 2), d = rd8(ES8388, 4), m = rd8(ES8388, 25), o = rd8(ES8388, 46);
+  int dir = rd8(IOEXP, 0x03), out = rd8(IOEXP, 0x05), hz = rd8(IOEXP, 0x07);
+  bool ok = p == 0x0A && d == 0x3C && m == 0x20 && o == 0x21 && dir >= 0 && (dir & 2) && out >= 0 && (out & 2) && hz >= 0 && !(hz & 2);
+  if (why) snprintf(why, n, "ES8388 power %02X dac %02X mute %02X vol %02X, amp dir %02X out %02X hi-z %02X",
+                    p & 0xFF, d & 0xFF, m & 0xFF, o & 0xFF, dir & 0xFF, out & 0xFF, hz & 0xFF);
+  return ok;
+}
 
 void codecsOn() {
+  regErrs = 0;
+  reg(ES8388, 2, 0xFF);                        // all off first: a restart can leave it running
+  reg(ES8388, 4, 0xC0);
+  delay(10);
   static const uint8_t ES8388_ON[][2] = {
     {0, 0x80}, {0, 0x00}, {0, 0x00}, {0, 0x0E}, {1, 0x00},
     {2, 0x0A},          // chip power: all up
@@ -83,7 +113,27 @@ void codecsOn() {
     {0x4B, 0x00}, {0x4C, 0xFF}, {0x01, 0x14},
   };
   for (auto& p : ES7210_ON) reg(ES7210, p[0], p[1]);
-  lgfx::i2c::bitOn(I2C_PORT, IOEXP, 0x05, 0x02, 400000);   // speaker amplifier on
+  // speaker amplifier (PI4IOE5V6408 pin 1): an output, not high-impedance, on
+  int dir = rd8(IOEXP, 0x03), hz = rd8(IOEXP, 0x07), out = rd8(IOEXP, 0x05);
+  if (dir >= 0) reg(IOEXP, 0x03, dir | 0x02); else regErrs++;
+  if (hz >= 0)  reg(IOEXP, 0x07, hz & ~0x02); else regErrs++;
+  if (out >= 0) reg(IOEXP, 0x05, out | 0x02); else regErrs++;
+}
+
+// set the codecs up and check that they took it, up to three times
+bool codecsStart(const char* when) {
+  char why[96];
+  for (int a = 1; a <= 3; a++) {
+    codecsOn();
+    delay(5);
+    if (codecsOk(why, sizeof why)) {
+      Serial.printf("[audio] speaker chip set up (%s%s)\n", when, a > 1 ? ", needed another try" : "");
+      return true;
+    }
+    Serial.printf("[audio] speaker chip try %d did not take (%d write errors): %s\n", a, regErrs, why);
+    delay(50);
+  }
+  return false;
 }
 
 bool i2sBegin() {
@@ -330,17 +380,150 @@ void netTask(void*) {
     vTaskDelay(pdMS_TO_TICKS(4));
   }
 }
+
+// ---- HPSDR radios (core/hpsdr.h): no WebSocket; the radio's IQ is demodulated here into the ring ----
+uint32_t hpFix = 0, hpDropped = 0, hpRepeated = 0;
+float hpPeak = 0;
+void hpOut(float v) {                                       // dm's output, 16 kHz
+  if (fabsf(v) > hpPeak) hpPeak = fabsf(v);
+  int16_t s = (int16_t)lroundf(v * 32767);
+  uint32_t w = wr;
+  if (primed && ++hpFix >= 800) {                           // the radio's clock and ours differ by some ppm:
+    hpFix = 0;                                              // drop or repeat one sample in 800, unheard
+    uint32_t fill = w - rd;
+    if (fill > TARGET + RATE / 10) { hpDropped++; return; } // ahead
+    if (fill < TARGET - RATE / 20 && fill < RING - 2) { ring[w % RING] = s; w++; hpRepeated++; }   // behind
+  }
+  if (w - rd >= RING - 1) return;
+  ring[w % RING] = s;
+  wr = w + 1;
+}
+dm::Mode hpMode() {
+  const char* m = rig.mode;
+  if (!strcmp(m, "LSB") || !strcmp(m, "DIGL") || !strncmp(m, "PKTLSB", 6)) return dm::M_LSB;
+  if (!strcmp(m, "CW"))  return dm::M_CW;
+  if (!strcmp(m, "CWR")) return dm::M_CWR;
+  if (!strcmp(m, "AM"))  return dm::M_AM;
+  if (!strcmp(m, "FM"))  return dm::M_FM;
+  return dm::M_USB;                                         // USB, DIGI
+}
+void hpConfig() {                                           // mode, FILTER, AGC or Flip IQ changed: new filter
+  dm::Cfg c;
+  c.mode = hpMode();
+  c.width = rig.passband;
+  c.agc = (int)CTL[C_AGC].value;
+  c.flip = S.inv;
+  if (!dm::designed || c != dm::cfg) {
+    dm::design(c);
+    static const char* MN[] = {"USB", "LSB", "CW", "CWR", "AM", "FM"};
+    Serial.printf("[audio] HPSDR receiver: %s, %d Hz, AGC %s%s\n", MN[c.mode], c.width, agcName(c.agc), c.flip ? ", IQ flipped" : "");
+  }
+}
 }  // namespace wa
+
+// ---- HPSDR receive: the radio's task (core 0, beside Wi-Fi) only copies each IQ sample into a
+// ring (PSRAM); the receiver runs in its own task on core 1, beside the player, so a busy moment
+// for one doesn't make the other drop the radio's packets ----
+namespace hq {
+constexpr uint32_t N = 16384;                              // 0.34 s of 48 kHz IQ
+float* ring = nullptr;                                     // I, Q, I, Q...
+volatile uint32_t wr = 0, rd = 0, dropped = 0;
+}
+void hpAudioIq(float I, float Q) {                         // (the radio's task)
+  if (!hq::ring) return;
+  uint32_t w = hq::wr;
+  if (w - hq::rd >= hq::N) { hq::dropped = hq::dropped + 1; return; }   // the receiver is behind
+  hq::ring[(w % hq::N) * 2] = I;
+  hq::ring[(w % hq::N) * 2 + 1] = Q;
+  hq::wr = w + 1;
+}
+void hpRxTask(void*) {                                     // the receiver (core 1)
+  uint32_t cnt = 0;
+  double pw = 0;
+  for (;;) {
+    uint32_t avail = hq::wr - hq::rd;
+    if (!avail) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+    if (avail > 2048) avail = 2048;                         // ~43 ms at a time
+    bool run = wa::started && dm::h1 && !wa::keyed;          // (not while the microphone is on the air)
+    if (run && (!S.audio || audioHold)) {
+      if (wa::up) { wa::up = false; wa::setStatus(S.audio ? "paused for the update" : "off"); }
+      run = false;
+    }
+    if (run && !wa::up) { wa::up = true; wa::hpConfig(); wa::setStatus("the radio's IQ, demodulated here"); }
+    else if (run) wa::hpConfig();                           // (cheap unless something changed)
+    uint32_t r = hq::rd;
+    for (uint32_t k = 0; k < avail; k++, r++) {
+      float I = hq::ring[(r % hq::N) * 2], Q = hq::ring[(r % hq::N) * 2 + 1];
+      if (!run) continue;
+      dm::in(I, Q);
+      pw += (double)I * I + (double)Q * Q;
+      if (++cnt >= 480000) {                                // every 10 s, for the serial log
+        Serial.printf("[audio] HL2 IQ %.0f dBFS, AGC gain %.0f dB, audio peak %.0f%% x speaker %.2f, buffer %lu ms, underruns %lu, drift fixes -%lu/+%lu, IQ dropped %lu\n",
+                      10 * log10(pw / cnt + 1e-20), 20 * log10(dm::lastGain + 1e-9), wa::hpPeak * 100, (double)spkGain,
+                      (unsigned long)((wa::wr - wa::rd) / 16), (unsigned long)wa::underruns,
+                      (unsigned long)wa::hpDropped, (unsigned long)wa::hpRepeated, (unsigned long)hq::dropped);
+        cnt = 0; pw = 0; wa::hpPeak = 0;
+      }
+    }
+    hq::rd = r;
+    vTaskDelay(1);                                          // let the screen run between chunks
+  }
+}
+
+// ---- HPSDR transmit (core/hpsdr.h's task calls these) ----
+bool hpPttWanted() { return wa::started && txm::gr && wa::wantPtt; }
+uint32_t hpMicWait = 0;                                     // microphone samples still to buffer first
+void hpTxKeyed(bool on) {
+  if (!wa::started) return;
+  if (on && txm::gr) {
+    const char* m = rig.mode;
+    txm::Mode tmode = !strcmp(m, "LSB") ? txm::T_LSB : !strcmp(m, "AM") ? txm::T_AM : !strcmp(m, "FM") ? txm::T_FM : txm::T_USB;
+    txm::design(tmode, rig.passband);
+    txm::micGain = powf(10, (S.micHp * 0.4f - 10) / 20);   // 0..100 % = -10..+30 dB
+    txm::lastPeak = 0;
+    wa::mrd = wa::mwr;                                      // fresh: only what's said from now
+    hpMicWait = wa::RATE * 6 / 100;                         // buffer 60 ms before sending
+  }
+  if (!on && wa::keyed) Serial.printf("[audio] TX audio peak %.0f%% of full scale\n", txm::lastPeak * 100);
+  wa::keyed = on;                                           // the player fills the mic ring while keyed
+  wa::stateDirty = true;
+}
+// n (a multiple of 3) IQ samples at 48 kHz: n / 3 microphone samples through the modulator
+void hpTxFill(int16_t* I, int16_t* Q, int n) {
+  static uint32_t fix = 0;
+  for (int i = 0; i + 2 < n; i += 3) {
+    float m = 0;
+    uint32_t fill = wa::mwr - wa::mrd;
+    if (hpMicWait) { if (fill >= hpMicWait) hpMicWait = 0; }
+    else if (fill == 0) hpMicWait = wa::RATE * 4 / 100;    // ran dry: buffer 40 ms again
+    else {
+      if (++fix >= 800 && fill > (uint32_t)wa::RATE / 5) { fix = 0; wa::mrd++; }   // the clocks: skip one in 800
+      m = wa::mring[wa::mrd++ % wa::MRING] / 32768.0f;
+    }
+    float a[3], b[3];
+    txm::in(m, a, b);
+    for (int k = 0; k < 3; k++) { I[i + k] = (int16_t)lroundf(a[k] * 32767); Q[i + k] = (int16_t)lroundf(b[k] * 32767); }
+  }
+}
 
 // ---- called from the sketch ----
 void webAudioBegin() {
   if (wa::started) return;
   wa::ring = (int16_t*)heap_caps_malloc(wa::RING * 2, MALLOC_CAP_SPIRAM);
   wa::mring = (int16_t*)heap_caps_malloc(wa::MRING * 2, MALLOC_CAP_SPIRAM);
-  if (!wa::ring || !wa::mring || !wa::i2sBegin()) { wa::setStatus("audio hardware didn't start"); return; }
-  wa::codecsOn();
+  if (!wa::ring || !wa::mring || !wa::i2sBegin()) { wa::setStatus("audio hardware didn't start"); Serial.println("[audio] the speaker hardware did not start"); return; }
+  if (!wa::codecsStart("start")) wa::setStatus("the speaker chip didn't answer");
   wa::started = true;
   xTaskCreatePinnedToCore(wa::playerTask, "player", 4096, nullptr, 5, nullptr, 1);
+  if (hpsdrMode()) {                              // no jeSDR link: the HPSDR task feeds the player
+    hq::ring = (float*)heap_caps_malloc(hq::N * 2 * sizeof(float), MALLOC_CAP_SPIRAM);
+    if (!hq::ring || !dm::alloc() || !txm::alloc()) { wa::setStatus("no memory for the receiver"); Serial.println("[audio] no memory for the HPSDR receiver"); return; }
+    xTaskCreatePinnedToCore(hpRxTask, "hprx", 6144, nullptr, 2, nullptr, 1);
+    Serial.println("[audio] speaker ready: playing the radio's IQ, demodulated here");
+    dm::out = wa::hpOut;
+    wa::setStatus("waiting for the radio");
+    return;
+  }
   xTaskCreatePinnedToCore(wa::netTask, "webaudio", 12288, nullptr, 2, nullptr, 0);
 }
 
@@ -349,6 +532,17 @@ bool webAudioPlaying() { return wa::up && wa::primed; }
 bool webAudioKeyed() { return wa::keyed; }
 const char* webAudioStatus() { return wa::status; }
 bool webAudioPoll() {                          // true when the header / status line should redraw
+  // the UI task owns the shared I2C bus (touch, display): check the speaker chip from here,
+  // every 5 s, and set it up again if it lost its settings
+  static uint32_t checkAt = 0;
+  if (wa::started && millis() - checkAt > 5000) {
+    checkAt = millis();
+    char why[96];
+    if (!wa::codecsOk(why, sizeof why)) {
+      Serial.printf("[audio] speaker chip lost its settings (%s): setting it up again\n", why);
+      wa::codecsStart("again");
+    }
+  }
   if (!wa::stateDirty) return false;
   wa::stateDirty = false;
   return true;
@@ -357,6 +551,10 @@ void webAudioPtt(bool on) { wa::wantPtt = on; }
 
 #else   // no codec on this board
 void webAudioBegin() {}
+void hpAudioIq(float, float) {}
+bool hpPttWanted() { return false; }                  // no microphones: CW only
+void hpTxKeyed(bool) {}
+void hpTxFill(int16_t* I, int16_t* Q, int n) { memset(I, 0, n * 2); memset(Q, 0, n * 2); }
 bool webAudioUp() { return false; }
 bool webAudioPlaying() { return false; }
 bool webAudioKeyed() { return false; }

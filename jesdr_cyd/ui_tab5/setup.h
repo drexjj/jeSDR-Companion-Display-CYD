@@ -175,7 +175,7 @@ void kbDone() {
       startNetwork();
       break;
     case KB_HOST:
-      if (kbText.length()) { S.host = kbText; saveSettings(); startNetwork(); }
+      if (kbText.length() || S.radio == RADIO_HPSDR1) { S.host = kbText; saveSettings(); startNetwork(); }   // HPSDR: empty = find it
       break;
     case KB_MYCALL:
       if (cleanCall(kbText).length() >= 3) setMyCall(kbText);
@@ -304,13 +304,14 @@ void onWifiPress(int x, int y) {
 }
 
 // ---------------- SETUP: the CYD's settings, two columns of six, a page of twelve ----------------
-enum Row { SR_WIFI, SR_HOST, SR_MYCALL, SR_MYGRID, SR_ROT, SR_WF, SR_SPAN, SR_IQINV, SR_PEAK, SR_WFBLK, SR_WFCON, SR_BPLAN,
+enum Row { SR_WIFI, SR_HOST, SR_RADIO, SR_MYCALL, SR_MYGRID, SR_ROT, SR_WF, SR_SPAN, SR_IQINV, SR_PEAK, SR_WFBLK, SR_WFCON, SR_BPLAN,
            SR_UNITS, SR_POTA, SR_CLUSTER, SR_SWRMAX, SR_BGUARD, SR_BRIGHT, SR_DIM, SR_NIGHT, SR_SOLAR,
-           SR_AUDIO, SR_VOL, SR_WKNOB, SR_KNOB, SR_FW, SR_POWER, SR_RESET, SR_COUNT };
+           SR_AUDIO, SR_VOL, SR_WKNOB, SR_USBPWR, SR_KNOB, SR_FW, SR_POWER, SR_RESET, SR_COUNT };
 const int SR_PER_COL = 6, SR_PER_PAGE = 12, SR_PAGES = (SR_COUNT + SR_PER_PAGE - 1) / SR_PER_PAGE;
 const int CELL_W = (W - 48) / 2, CELL_H = 88;
 int setupPg = 0;
-uint32_t resetArmed = 0, fwArmed = 0;
+uint32_t resetArmed = 0, fwArmed = 0, radioArmed = 0;
+uint8_t radioPend = 0;
 
 R cellR(int i) {                          // i: row index on this page
   int col = i / SR_PER_COL, row = i % SR_PER_COL;
@@ -318,10 +319,10 @@ R cellR(int i) {                          // i: row index on this page
 }
 
 const char* rowName(int r) {
-  static const char* N[SR_COUNT] = {"Wi-Fi network", "jeSDR address", "My call", "My grid", "Rotation", "Waterfall", "Span", "Flip IQ",
+  static const char* N[SR_COUNT] = {"Wi-Fi network", "Radio address", "Radio", "My call", "My grid", "Rotation", "Waterfall", "Span", "Flip IQ",
     "Peak hold", "Waterfall black level", "Waterfall contrast", "Band plan", "Distance", "POTA spots",
     "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data",
-    "Speaker", "Speaker volume", "Tuning knob", "USB knob", "Firmware", "Power", "Reset settings"};
+    "Speaker", "Speaker volume", "Tuning knob", "USB-A port", "USB knob", "Firmware", "Power", "Reset settings"};
   return N[r];
 }
 
@@ -332,7 +333,11 @@ String rowValue(int r, uint16_t& col) {
       if (!wifiConfigured()) { col = AMBER; return "not set: tap to choose"; }
       if (WiFi.status() == WL_CONNECTED) { col = GREEN; return S.ssid + "  " + WiFi.localIP().toString(); }
       col = AMBER; return S.ssid + "  (connecting)";
-    case SR_HOST:   return S.host;
+    case SR_HOST:   if (S.radio == RADIO_HPSDR1 && !S.host.length()) { col = DIM; return "found on the network"; }
+                    return S.host;
+    case SR_RADIO:
+      if (radioArmed && millis() - radioArmed < 5000) { col = AMBER; return String(radioPend ? "HPSDR P1" : "jeSDR") + ": tap again to restart into it"; }
+      return S.radio == RADIO_HPSDR1 ? String("Hermes Lite 2 / HPSDR P1, directly") : String("jeSDR");
     case SR_MYCALL:
       if (!myCall[0]) { col = AMBER; return macrosLoaded ? "not set: tap to enter" : "--"; }
       return myCall;
@@ -374,6 +379,9 @@ String rowValue(int r, uint16_t& col) {
       if (!S.knob) { col = DIM; return "Off (a KY-040 on ExtPort1)"; }
       if (strncmp(knobMsg, "on:", 3)) col = AMBER;
       return knobMsg[0] ? String(knobMsg) : String("On");
+    case SR_USBPWR:
+      if (!S.usbPwr) { col = DIM; return "Off (saves power and heat)"; }
+      col = GREEN; return "On (USB knob, keyboard or mouse)";
     case SR_KNOB:   return S.usbDiv == 1 ? "1 step a report" : String(S.usbDiv) + " reports a step (tap if it jumps or lags)";
     case SR_FW:
       if (otaState == OTA_AVAIL) { col = GREEN; return String("v") + otaRemote + (fwArmed && millis() - fwArmed < 5000 ? ": tap again" : ": tap to install"); }
@@ -429,7 +437,26 @@ void onSetupPress(int x, int y) {
     if (r >= SR_COUNT) return;
     switch (r) {
       case SR_WIFI:    scanWifi(); return;
-      case SR_HOST:    showKeys(KB_HOST, "jeSDR's address (IP or host name)", S.host); return;
+      case SR_HOST:    showKeys(KB_HOST, S.radio == RADIO_HPSDR1 ? "The radio's IP (empty: find it on the network)" : "jeSDR's address (IP or host name)", S.host); return;
+      case SR_RADIO:
+        if (!HPSDR_OK) break;
+        if (radioArmed && millis() - radioArmed < 5000) {     // second tap: switch and restart
+          S.radio = radioPend;
+          saveSettings();
+          Serial.println("[boot] radio changed: restarting once the finger is off the screen");
+          // a restart in the middle of a touch read can leave the shared I2C bus (touch, display,
+          // speaker chip) in a state the next start trips over: wait for the touch to end
+          for (uint32_t t0 = millis(); millis() - t0 < 3000; ) {
+            M5.update();
+            if (!M5.Touch.getCount()) break;
+            delay(20);
+          }
+          delay(200);
+          ESP.restart();
+        }
+        radioPend = S.radio == RADIO_HPSDR1 ? RADIO_JESDR : RADIO_HPSDR1;
+        radioArmed = millis();
+        break;
       case SR_MYCALL:  showKeys(KB_MYCALL, "Your call sign (jeSDR's MYCALL: the log, macros and FT8 use it)", myCall); return;
       case SR_MYGRID:  showKeys(KB_MYGRID, "Your grid square, 4 or 6 characters (e.g. EN52 or EN52wa)", myGrid); return;
       case SR_ROT:
@@ -461,6 +488,7 @@ void onSetupPress(int x, int y) {
       case SR_AUDIO:   S.audio = !S.audio; if (S.audio) webAudioBegin(); break;
       case SR_VOL:     spkVol() = spkVol() >= 100 ? 0 : (spkVol() + 10) / 10 * 10; spkApply(); break;
       case SR_WKNOB:   drawKnobT5(); return;
+      case SR_USBPWR:  S.usbPwr = !S.usbPwr; ::uk::setPower(S.usbPwr); break;
       case SR_KNOB:    S.usbDiv = S.usbDiv >= 3 ? 1 : S.usbDiv + 1; break;
       case SR_FW:
         if (otaState == OTA_CHECKING || otaState == OTA_RUNNING) break;

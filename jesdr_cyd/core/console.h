@@ -128,12 +128,14 @@ bool gridValid(const String& g) {
 void setMyCall(const String& v) {
   String c = cleanCall(v);
   strlcpy(myCall, c.c_str(), sizeof myCall);
+  if (S.call != c) { S.call = c; saveSettings(); }   // kept here too: an HPSDR radio has no jeSDR to ask
   consoleQueue((String("MYCALL ") + c).c_str());
   macroDirty = true;
 }
 void setMyGrid(const String& v) {
   String g = cleanGrid(v);
   strlcpy(myGrid, g.c_str(), sizeof myGrid);
+  if (S.grid != g) { S.grid = g; saveSettings(); }
   consoleQueue((String("MYGRID ") + g).c_str());
   macroDirty = true;
 }
@@ -173,6 +175,7 @@ void fetchMacros() {
   }
   c.stop();
   if (found) { macrosLoaded = true; macroDirty = true; }
+  if (myCall[0] && (S.call != myCall || S.grid != myGrid)) { S.call = myCall; S.grid = myGrid; volSaveAt = millis(); }   // for HPSDR mode
 }
 
 // poll session: queued commands, then "?MODE" and "?IF"; false if the console didn't answer

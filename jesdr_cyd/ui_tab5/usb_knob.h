@@ -551,6 +551,20 @@ bool enumFilter(const usb_device_desc_t* d, uint8_t* bConfigurationValue) {
   return true;
 }
 
+// The USB-A port's 5 V (USB5V_EN, pin 3 of the IO expander at 0x44). M5Unified leaves the pin an
+// input and its setExtOutput(ext_USB) only sets the pull-up, which may not switch the 5 V: make it
+// an output and drive it. Off unless SETUP's "USB-A port" is on: the boost converter behind it runs
+// warm even with nothing plugged in.
+void setPower(bool on) {
+  auto& ioe = M5.getIOExpander(1);
+  ioe.setHighImpedance(3, false);
+  ioe.setPullMode(3, on ? m5::IOExpander_Base::pull_up : m5::IOExpander_Base::pull_down);
+  ioe.digitalWrite(3, on);
+  bool ok = ioe.setDirection(3, true);
+  if (!on) state = 0;                            // nothing can be connected now
+  Serial.printf("[usb] USB-A 5 V %s (%s)\n", on ? "on" : "off", ok ? "ok" : "the IO expander did not answer");
+}
+
 void begin() {
   usb_host_config_t hc = {};
   hc.skip_phy_setup = false;
@@ -559,17 +573,7 @@ void begin() {
   hc.enum_filter_cb = enumFilter;
   esp_err_t e = usb_host_install(&hc);
   if (e != ESP_OK) { Serial.printf("[usb] host install failed: %d\n", e); state = 3; return; }
-  // USB5V_EN is pin 3 of the IO expander at 0x44. M5Unified leaves it an input and its
-  // setExtOutput(ext_USB) only sets the pull-up, which may not switch the 5 V on: make it an
-  // output and drive it high.
-  {
-    auto& ioe = M5.getIOExpander(1);
-    ioe.setHighImpedance(3, false);
-    ioe.setPullMode(3, m5::IOExpander_Base::pull_up);
-    ioe.digitalWrite(3, true);
-    bool ok = ioe.setDirection(3, true);
-    Serial.printf("[usb] USB-A 5 V on (%s)\n", ok ? "ok" : "the IO expander did not answer");
-  }
+  setPower(S.usbPwr);                            // 5 V only when SETUP's "USB-A port" is on
   xTaskCreatePinnedToCore(libTask, "usbhost", 4096, nullptr, 5, nullptr, 0);
   xTaskCreatePinnedToCore(clientTask, "usbknob", 6144, nullptr, 4, nullptr, 0);
   Serial.println("[usb] USB-A host ready for a volume knob");

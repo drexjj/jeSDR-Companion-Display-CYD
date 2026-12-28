@@ -120,7 +120,7 @@ void drawSpectrum() {
   int x0 = W / 2 + (int)(lo / ph), x1 = W / 2 + (int)(hi / ph);
   spc.fillRect(min(x0, x1), 0, max(abs(x1 - x0), 2), SPEC_H, nightT5 ? 0x1000 : 0x10A4);
   // frequency grid and labels
-  uint32_t span = SPANS[S.spanIdx], tick = span >= 24000 ? 5000 : (span >= 12000 ? 2000 : 1000);
+  uint32_t span = SPANS[S.spanIdx], tick = span >= 96000 ? 10000 : (span >= 24000 ? 5000 : (span >= 12000 ? 2000 : 1000));
   double left = (double)ref - span / 2.0;
   spc.setFont(&fonts::FreeSans9pt7b);
   spc.setTextDatum(top_center);
@@ -246,7 +246,7 @@ bool scopeLive() {
   return iqLastMs && millis() - iqLastMs < 3000;
 }
 
-int scopeH() { return digiLayout() ? DG_WF_H : SC_H; }   // the digital layouts keep a strip
+int scopeH() { return digiLayout() ? (isFtxMode() ? 0 : DG_WF_H) : SC_H; }   // digital: a strip (FTx: none, nothing to drag)
 
 void drawScopeIdle() {
   int h = scopeH();
@@ -259,30 +259,47 @@ void drawScopeIdle() {
                  W / 2, SC_Y + h / 2);
 }
 
-// the digital layouts' strip: the newest rows of the waterfall, the passband, the transmit offset
+// the digital layouts' strip: the newest rows of the waterfall, the passband, the transmit offset.
+// Composed off screen and pushed in one piece, so the markers don't flicker over the rows.
+M5Canvas dsc(&tft);
+bool dscOk = false, dscTried = false;
 void drawDigiStrip() {
   const int h = DG_WF_H;
-  tft.setClipRect(0, SC_Y, W, h);
-  wfc.pushSprite(0, SC_Y);
-  tft.clearClipRect();
+  if (!dscTried) {
+    dscTried = true;
+    dsc.setColorDepth(16);
+    dsc.setPsram(true);
+    dscOk = dsc.createSprite(W, h);
+  }
+  lgfx::LovyanGFX* g = dscOk ? (lgfx::LovyanGFX*)&dsc : (lgfx::LovyanGFX*)&tft;
+  int y0 = dscOk ? 0 : SC_Y;
+  if (dscOk) wfc.pushSprite(&dsc, 0, 0);
+  else { tft.setClipRect(0, SC_Y, W, h); wfc.pushSprite(0, SC_Y); tft.clearClipRect(); }
   float ph = pxHz();
   int lo, hi;
   passbandHz(lo, hi);
   int x0 = W / 2 + (int)(lo / ph), x1 = W / 2 + (int)(hi / ph);
-  tft.drawFastVLine(constrain(x0, 0, W - 1), SC_Y, h, ACCENT);
-  tft.drawFastVLine(constrain(x1, 0, W - 1), SC_Y, h, ACCENT);
-  tft.drawFastVLine(W / 2, SC_Y, h, RED);
+  g->drawFastVLine(constrain(x0, 0, W - 1), y0, h, ACCENT);
+  g->drawFastVLine(constrain(x1, 0, W - 1), y0, h, ACCENT);
+  g->drawFastVLine(W / 2, y0, h, RED);
   int tx = digiTxHz();
   if (tx > 0) {
     int x = W / 2 + (int)((!strcmp(curMode(), "LSB") ? -tx : tx) / ph);
-    if (x >= 6 && x < W - 6) tft.fillTriangle(x - 7, SC_Y, x + 7, SC_Y, x, SC_Y + 10, AMBER);
+    if (x >= 6 && x < W - 6) g->fillTriangle(x - 7, y0, x + 7, y0, x, y0 + 10, AMBER);
   }
-  tft.drawFastHLine(0, SC_Y + h - 1, W, EDGE);
+  g->drawFastHLine(0, y0 + h - 1, W, EDGE);
+  if (dscOk) dsc.pushSprite(0, SC_Y);
 }
 
 // called from uiLoop(); true when it drew
 bool scopePoll() {
   static bool wasLive = false, idleDrawn = false;
+  if (digiLayout() && isFtxMode()) {               // FTx: no waterfall; the slot map and panels (digi.h)
+    digiPoll(scopeRedraw);
+    scopeRedraw = false;
+    wasLive = false; idleDrawn = false;
+    return false;
+  }
   bool live = scopeLive() && scopeOk;
   if (!live) {
     bool redraw = wasLive || !idleDrawn || scopeRedraw;

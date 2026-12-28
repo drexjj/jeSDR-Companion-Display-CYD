@@ -116,7 +116,7 @@ void onMainPress(Target t, int x, int y) {
         setFreq((f + 5) / 10 * 10);
       }
       break;
-    case T_CTL:     ctlTap(pageCtl(curPages()[pageIdx], hitIdx)); break;
+    case T_CTL:     ctlTap(pageCtl(curPage(), hitIdx)); break;
     case T_PAGE:    closePanel(); pageIdx = (pageIdx + 1) % NPAGES; dCtl = true; break;
     case T_TUNE_DN: tune(-1); break;
     case T_TUNE_UP: tune(+1); break;
@@ -172,7 +172,7 @@ void onSetupPress(int x, int y) {
       showSetup();
       break;
     case R_WF:    S.wf = !S.wf; updateIqWanted(); dScope = true; drawSetupRow(R_WF); break;
-    case R_SPAN:  S.spanIdx = (S.spanIdx + 1) % NSPANS; wfStatsInit = false; drawSetupRow(R_SPAN); break;
+    case R_SPAN:  S.spanIdx = nextSpan(S.spanIdx); wfStatsInit = false; drawSetupRow(R_SPAN); break;
     case R_IQINV: S.inv = !S.inv; drawSetupRow(R_IQINV); break;
     case R_PEAK:  S.peakIdx = (S.peakIdx + 1) % 5; drawSetupRow(R_PEAK); break;
     case R_WFBLK: S.wfBlk = (S.wfBlk + 1) % 6; drawSetupRow(R_WFBLK); break;

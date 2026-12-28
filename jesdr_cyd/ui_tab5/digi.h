@@ -10,10 +10,14 @@
 // JS8: band activity (offset, SNR, text) and the messages, with a line to type into, SEND and HALT.
 // Tap the waterfall strip to move the transmit (and RTTY/PSK receive) offset there.
 // The text and the transmitter's state come from jeSDR's WebSocket (core/jlog.h), the FT8
-// decodes from its WSJT-X UDP. (part of the firmware build unit: included by ui_tab5/app.h)
+// decodes from its WSJT-X UDP. The panels are drawn off screen and pushed in one piece, only when
+// something changed, so they don't flicker. (part of the firmware build unit: included by ui_tab5/app.h)
 #pragma once
 
 namespace t5 {
+lgfx::LovyanGFX* G = &tft;                       // where the panels draw: the canvas, or the screen
+M5Canvas dgc(&tft);                              // the screen's top down to the panels' bottom
+bool dgcOk = false, dgcTried = false;
 const int DG_Y = SC_Y + DG_WF_H, DG_H = SC_H - DG_WF_H;
 const int DG_ROW = 25;                           // a text line (FreeMono12pt7b)
 String dgTyped;                                  // the line being typed (RTTY, PSK, JTTY, JS8)
@@ -32,28 +36,28 @@ void dgNote(const char* t) { strlcpy(dgMsg, t, sizeof dgMsg); dgMsgAt = millis()
 
 // ---- small drawing helpers ----
 void dgBtn(const R& r, const char* cap, uint16_t col, bool filled = false) {
-  tft.fillRoundRect(r.x, r.y, r.w, r.h, 10, filled ? col : PANEL);
-  tft.drawRoundRect(r.x, r.y, r.w, r.h, 10, col);
-  tft.setFont(&fonts::FreeSansBold12pt7b);
-  tft.setTextDatum(middle_center);
-  tft.setTextColor(filled ? BG : col, filled ? col : PANEL);
-  tft.drawString(cap, r.x + r.w / 2, r.y + r.h / 2);
+  G->fillRoundRect(r.x, r.y, r.w, r.h, 10, filled ? col : PANEL);
+  G->drawRoundRect(r.x, r.y, r.w, r.h, 10, col);
+  G->setFont(&fonts::FreeSansBold12pt7b);
+  G->setTextDatum(middle_center);
+  G->setTextColor(filled ? BG : col, filled ? col : PANEL);
+  G->drawString(cap, r.x + r.w / 2, r.y + r.h / 2);
 }
 void dgBox(const R& r, const char* title) {
-  tft.fillRoundRect(r.x, r.y, r.w, r.h, 10, PANEL);
+  G->fillRoundRect(r.x, r.y, r.w, r.h, 10, PANEL);
   if (!title) return;
-  tft.setFont(&fonts::FreeSans9pt7b);
-  tft.setTextDatum(top_right);
-  tft.setTextColor(DIM, PANEL);
-  tft.drawString(title, r.x + r.w - 12, r.y + 6);
+  G->setFont(&fonts::FreeSans9pt7b);
+  G->setTextDatum(top_right);
+  G->setTextColor(DIM, PANEL);
+  G->drawString(title, r.x + r.w - 12, r.y + 6);
 }
 // text clipped to w pixels in the current font
 void dgClipDraw(const char* s, int x, int y, int w) {
   char b[160];
   strlcpy(b, s, sizeof b);
   int n = strlen(b);
-  while (n > 0 && tft.textWidth(b) > w) b[--n] = 0;
-  tft.drawString(b, x, y);
+  while (n > 0 && G->textWidth(b) > w) b[--n] = 0;
+  G->drawString(b, x, y);
 }
 // the panel's note line, or the link's state, at the bottom right of a box
 const char* dgStatus() {
@@ -64,106 +68,274 @@ const char* dgStatus() {
 }
 
 // =============================== FT8 / FT4 / FT2 ===============================
-const R FT_LIST = {8, DG_Y + 4, 836, DG_H - 8};
-const R FT_QSO = {852, DG_Y + 4, W - 860, 112};
+// No waterfall. On top, the slot map: the passband (200 to 2900 Hz) in channels one signal wide,
+//   a row for the EVEN slots and one for the ODD: grey where a station was decoded in the last
+//   minute, dark where it's open, amber where you transmit. Tap an open channel to transmit there
+//   (in that row's slots).
+// Left: the decodes, newest on top: slot (E/O), SNR, offset, message, country, distance, and the
+//   worked-before mark. The switch in its header shows only CQs (and calls to you).
+// Right: the slot clock and your TX slot; the station picked (grid, country, distance) and what
+//   the transmitter is doing; CQ, ANSWER, LOG, HALT.
+const int MAP_Y = TOP_H + STAT_H;               // the slot map takes the meter row too: taller rows
+const R FT_MAP = {8, MAP_Y + 2, W - 16, DG_Y - MAP_Y - 6};
+const int MAP_LBL = 64, MAP_TOP = 18;            // the row labels' width, the Hz scale's height
+const int FT_LO = 200, FT_HI = 2900;
+const int FTX_BOT = H - TILE_H;                  // FTx reaches down to the tiles (no button row)
+const R FT_LIST = {8, DG_Y + 4, 836, FTX_BOT - DG_Y - 8};
+const int FC_X = 852, FC_W = W - 860;            // the control column
+const R FT_CLOCK = {FC_X, DG_Y + 4, FC_W, 40};
+const R FT_QSO = {FC_X, FT_CLOCK.y + FT_CLOCK.h + 4, FC_W, 70};
 R ftBtn(int i) {                                 // CQ ANSWER / LOG HALT, two by two
-  int w = (FT_QSO.w - 10) / 2, h = (DG_H - FT_QSO.h - 24) / 2;
-  return {FT_QSO.x + (i % 2) * (w + 10), FT_QSO.y + FT_QSO.h + 8 + (i / 2) * (h + 8), w, h};
+  int y0 = FT_QSO.y + FT_QSO.h + 6, h = (FTX_BOT - 4 - y0 - 6) / 2, w = (FC_W - 6) / 2;
+  return {FC_X + (i % 2) * (w + 6), y0 + (i / 2) * (h + 6), w, h};
 }
-int ftRows() { return (FT_LIST.h - 30) / DG_ROW; }
-int ftRowIdx(int r) { return (ft8Head - 1 - r + 2 * FT8_MAX) % FT8_MAX; }
+bool ftCqOnly = false;                           // the list's "CQ only" switch
+R ftCqSw() { return {FT_LIST.x + FT_LIST.w - 150, FT_LIST.y + 3, 140, 24}; }
+
+uint32_t ftSlotMs() { const char* m = curMode(); return !strcmp(m, "FT4") ? 7500 : (!strcmp(m, "FT2") ? 3750 : 15000); }
+int ftChHz() { const char* m = curMode(); return !strcmp(m, "FT4") ? 90 : (!strcmp(m, "FT2") ? 150 : 50); }   // one signal
+int ftChannels() { return (FT_HI - FT_LO) / ftChHz(); }
+bool ftOddSlot(uint32_t msOfDay) { return (msOfDay / ftSlotMs()) & 1; }
+uint32_t ftMsOfDay() { struct timeval tv; gettimeofday(&tv, nullptr); return (uint32_t)((tv.tv_sec % 86400) * 1000 + tv.tv_usec / 1000); }
+bool ftIsCq(const Ft8Decode& d) { return !strncmp(d.msg, "CQ ", 3); }
+bool ftToMe(const Ft8Decode& d) { size_t n = strlen(myCall); return n && !strncasecmp(d.msg, myCall, n) && d.msg[n] == ' '; }
+
+// the rows shown: ring indexes, newest first, CQs (and calls to you) only when the switch is on
+int ftRowsShown(int* out, int max) {
+  int n = 0;
+  for (int k = 0; k < ft8Count && n < max; k++) {
+    int idx = (ft8Head - 1 - k + 2 * FT8_MAX) % FT8_MAX;
+    if (ftCqOnly && !ftIsCq(ft8[idx]) && !ftToMe(ft8[idx])) continue;
+    out[n++] = idx;
+  }
+  return n;
+}
+int ftRows() { return min((FT_LIST.h - 30) / DG_ROW, 16); }
+
+// which channels hold a station in each slot parity: decodes of the last minute (FT8; the last
+// four slots in any mode). busy[parity][channel]
+const int FT_CH_MAX = 60;
+void ftBusy(bool busy[2][FT_CH_MAX]) {
+  memset(busy, 0, sizeof(bool) * 2 * FT_CH_MAX);
+  uint32_t now = ftMsOfDay(), keep = 4 * ftSlotMs();
+  int ch = ftChHz(), n = ftChannels();
+  for (int k = 0; k < ft8Count; k++) {
+    const Ft8Decode& d = ft8[(ft8Head - 1 - k + 2 * FT8_MAX) % FT8_MAX];
+    if ((now - d.ms + 86400000u) % 86400000u > keep) continue;
+    // a signal covers df .. df + one channel: mark each channel it touches
+    for (int c = (d.df - FT_LO) / ch; c <= (d.df + ch - 1 - FT_LO) / ch; c++)
+      if (c >= 0 && c < n && c < FT_CH_MAX) busy[ftOddSlot(d.ms)][c] = true;
+  }
+}
+R ftCell(int odd, int c) {
+  int n = ftChannels(), x0 = FT_MAP.x + MAP_LBL, w = FT_MAP.w - MAP_LBL;
+  int rh = (FT_MAP.h - MAP_TOP - 4) / 2;
+  int xa = x0 + c * w / n, xb = x0 + (c + 1) * w / n;
+  return {xa, FT_MAP.y + MAP_TOP + odd * (rh + 4), xb - xa - 2, rh};
+}
+int ftMyCh() { return ft8St.txhz >= FT_LO ? (ft8St.txhz - FT_LO) / ftChHz() : -1; }
+
+void drawFtMap() {
+  G->fillRect(0, MAP_Y, W, DG_Y - MAP_Y, BG);
+  bool busy[2][FT_CH_MAX];
+  ftBusy(busy);
+  int n = min(ftChannels(), FT_CH_MAX), mine = ftMyCh();
+  G->setFont(&fonts::FreeSans9pt7b);             // the Hz scale
+  G->setTextDatum(top_center);
+  G->setTextColor(DIM, BG);
+  for (int hz = 500; hz < FT_HI; hz += 500) {
+    int c = (hz - FT_LO) / ftChHz();
+    R r = ftCell(0, c);
+    G->drawString(String(hz).c_str(), r.x, FT_MAP.y);
+  }
+  for (int odd = 0; odd < 2; odd++) {
+    R r0 = ftCell(odd, 0);
+    G->setFont(&fonts::FreeSansBold12pt7b);
+    G->setTextDatum(middle_left);
+    G->setTextColor(odd ? AMBER : ACCENT, BG);
+    G->drawString(odd ? "ODD" : "EVEN", FT_MAP.x, r0.y + r0.h / 2);
+    for (int c = 0; c < n; c++) {
+      R r = ftCell(odd, c);
+      bool me = c == mine && (bool)odd == ft8St.txodd;
+      uint16_t fill = me ? AMBER : (busy[odd][c] ? DIM : PANEL);
+      G->fillRect(r.x, r.y, r.w, r.h, fill);
+      if (me && busy[odd][c]) G->drawRect(r.x, r.y, r.w, r.h, RED);   // yours, but someone's there
+    }
+  }
+}
+
+// country and distance for a call ("" when unknown)
+void ftWhere(const char* msg, const char* call, char* cty, size_t cn, char* dist, size_t dn) {
+  const FtCty* c = ftCtyFind(call);
+  strlcpy(cty, c && c->cty[0] ? c->cty : "", cn);
+  int d, brg;
+  if (ft8DistBearing(msg, d, brg)) snprintf(dist, dn, "%d %s", d, S.miles ? "mi" : "km");
+  else dist[0] = 0;
+}
 
 void drawFtList() {
   dgBox(FT_LIST, nullptr);
-  tft.setFont(&fonts::FreeMono12pt7b);           // the header lines up with the columns
-  tft.setTextDatum(top_left);
-  tft.setTextColor(DIM, PANEL);
+  G->setFont(&fonts::FreeSans9pt7b);
+  G->setTextDatum(top_left);
+  G->setTextColor(DIM, PANEL);
   char h[64];
-  snprintf(h, sizeof h, "UTC     dB   DT Freq  %s band activity (%d)", wsjtMode[0] ? wsjtMode : curMode(), ft8Count);
-  tft.drawString(h, FT_LIST.x + 12, FT_LIST.y + 4);
-  int n = min(ft8Count, ftRows());
+  snprintf(h, sizeof h, "SLOT  dB   Hz   MESSAGE  (%s, %d)", wsjtMode[0] ? wsjtMode : curMode(), ft8Count);
+  G->drawString(h, FT_LIST.x + 12, FT_LIST.y + 7);
+  G->drawString("COUNTRY", FT_LIST.x + 470, FT_LIST.y + 7);
+  R sw = ftCqSw();                                // the CQ-only switch
+  G->fillRoundRect(sw.x, sw.y, sw.w, sw.h, 12, ftCqOnly ? GREEN : PANEL);
+  G->drawRoundRect(sw.x, sw.y, sw.w, sw.h, 12, ftCqOnly ? GREEN : EDGE);
+  G->setTextDatum(middle_center);
+  G->setTextColor(ftCqOnly ? BG : DIM, ftCqOnly ? GREEN : PANEL);
+  G->drawString(ftCqOnly ? "CQ ONLY" : "ALL CALLS", sw.x + sw.w / 2, sw.y + sw.h / 2);
+  int idx[16];
+  int n = ftRowsShown(idx, min(ftRows(), 16));
   for (int r = 0; r < n; r++) {
-    int idx = ftRowIdx(r);
-    const Ft8Decode& d = ft8[idx];
-    int y = FT_LIST.y + 28 + r * DG_ROW;
-    bool sel = idx == dgPick;
-    char wc[12], wg[5];
-    ft8Sender(d.msg, wc, wg);
-    bool toMe = myCall[0] && !strncasecmp(d.msg, myCall, strlen(myCall)) && d.msg[strlen(myCall)] == ' ';
-    bool cq = !strncmp(d.msg, "CQ ", 3);
-    uint16_t bg = sel ? EDGE : (toMe ? (nightT5 ? 0x2000 : 0x4100) : PANEL);
-    if (bg != PANEL) tft.fillRect(FT_LIST.x + 4, y - 1, FT_LIST.w - 8, DG_ROW, bg);
-    uint32_t s = d.ms / 1000;
-    char line[80];
-    snprintf(line, sizeof line, "%02lu%02lu%02lu %3d %4.1f %4u  %s", (unsigned long)(s / 3600 % 24),
-             (unsigned long)(s / 60 % 60), (unsigned long)(s % 60), d.snr, d.dt10 / 10.0f, d.df, d.msg);
-    tft.setFont(&fonts::FreeMono12pt7b);
-    tft.setTextDatum(top_left);
-    tft.setTextColor(toMe ? AMBER : (cq ? GREEN : (d.lowConf ? DIM : TEXT)), bg);
-    dgClipDraw(line, FT_LIST.x + 12, y, FT_LIST.w - 150);
-    if (wc[0] && strcasecmp(wc, myCall)) drawWorkedMark(wc, FT_LIST.x + FT_LIST.w - 12, y + DG_ROW / 2 - 1, bg);
+    const Ft8Decode& d = ft8[idx[r]];
+    int y = FT_LIST.y + 30 + r * DG_ROW, cy = y + DG_ROW / 2;
+    bool sel = idx[r] == dgPick, me = ftToMe(d), cq = ftIsCq(d);
+    uint16_t bg = sel ? EDGE : (me ? (nightT5 ? 0x2000 : 0x4100) : PANEL);
+    if (bg != PANEL) G->fillRect(FT_LIST.x + 4, y - 1, FT_LIST.w - 8, DG_ROW, bg);
+    bool odd = ftOddSlot(d.ms);
+    G->setFont(&fonts::FreeSansBold12pt7b);       // the slot: E blue, O amber
+    G->setTextDatum(middle_left);
+    G->setTextColor(odd ? AMBER : ACCENT, bg);
+    G->drawString(odd ? "O" : "E", FT_LIST.x + 16, cy);
+    char t[48];
+    snprintf(t, sizeof t, "%3d %4u", d.snr, d.df);
+    G->setFont(&fonts::FreeMono12pt7b);
+    G->setTextColor(DIM, bg);
+    G->drawString(t, FT_LIST.x + 44, cy);
+    G->setTextColor(me ? AMBER : (cq ? GREEN : (d.lowConf ? DIM : TEXT)), bg);
+    dgClipDraw(d.msg, FT_LIST.x + 160, cy, 300);
+    char call[12], grid[5], cty[22], dist[16];
+    ft8Sender(d.msg, call, grid);
+    ftWhere(d.msg, call, cty, sizeof cty, dist, sizeof dist);
+    const FtCty* c = ftCtyFind(call);
+    G->setFont(&fonts::FreeSans12pt7b);           // the country: amber never worked, blue other band
+    G->setTextColor(c && c->wb == 0 ? AMBER : (c && c->wb == 1 ? ACCENT : TEXT), bg);
+    dgClipDraw(cty[0] ? cty : "--", FT_LIST.x + 470, cy, 190);
+    G->setTextDatum(middle_right);
+    G->setTextColor(DIM, bg);
+    G->drawString(dist, FT_LIST.x + FT_LIST.w - 104, cy);
+    if (call[0] && strcasecmp(call, myCall)) drawWorkedMark(call, FT_LIST.x + FT_LIST.w - 12, cy - 1, bg, G);
   }
-  if (!ft8Count) {
-    tft.setFont(&fonts::FreeSans12pt7b);
-    tft.setTextDatum(middle_center);
-    tft.setTextColor(DIM, PANEL);
-    tft.drawString("Decodes appear here each slot (jeSDR's WSJTX_UDP)", FT_LIST.x + FT_LIST.w / 2, FT_LIST.y + FT_LIST.h / 2);
+  if (!n) {
+    G->setFont(&fonts::FreeSans12pt7b);
+    G->setTextDatum(middle_center);
+    G->setTextColor(DIM, PANEL);
+    G->drawString(ftCqOnly && ft8Count ? "No CQs yet (tap the switch for all calls)" : "Decodes appear here each slot (jeSDR's WSJTX_UDP)",
+                  FT_LIST.x + FT_LIST.w / 2, FT_LIST.y + FT_LIST.h / 2 + 10);
   }
 }
 
-void drawFtQso() {
-  dgBox(FT_QSO, "QSO");
-  const int x = FT_QSO.x + 14;
-  tft.setTextDatum(top_left);
-  // the station: jeSDR's DX call, else the decode picked
-  char dx[16] = "", grid[8] = "";
-  if (dgPick >= 0) { ft8Sender(ft8[dgPick].msg, dx, grid); }
-  else if (ft8St.dx[0]) { strlcpy(dx, ft8St.dx, sizeof dx); strlcpy(grid, ft8St.dxgrid, sizeof grid); }
-  tft.setFont(&fonts::FreeSansBold18pt7b);
-  tft.setTextColor(dx[0] ? TEXT : DIM, PANEL);
-  int w = tft.drawString(dx[0] ? dx : "no station", x, FT_QSO.y + 8);
-  if (grid[0]) {
-    tft.setFont(&fonts::FreeSans12pt7b);
-    tft.setTextColor(ACCENT, PANEL);
-    tft.drawString(grid, x + w + 12, FT_QSO.y + 14);
-  }
-  // the transmitter
-  bool on = ft8St.busy || rig.ptt;
+void drawFtControls() {
+  // the slot clock, and where you transmit
+  dgBox(FT_CLOCK, nullptr);
+  uint32_t msDay = ftMsOfDay(), L = ftSlotMs();
+  bool odd = ftOddSlot(msDay);
   char t[64];
-  if (on) snprintf(t, sizeof t, "TX  %s", ft8St.cur);
+  snprintf(t, sizeof t, "%s %2ds", odd ? "ODD" : "EVEN", (int)((L - msDay % L + 999) / 1000));
+  G->setFont(&fonts::FreeSansBold12pt7b);
+  G->setTextDatum(middle_left);
+  G->setTextColor(odd ? AMBER : ACCENT, PANEL);
+  G->drawString(t, FC_X + 12, FT_CLOCK.y + FT_CLOCK.h / 2 - 3);
+  G->fillRect(FC_X + 12, FT_CLOCK.y + FT_CLOCK.h - 7, 140, 3, BG);
+  G->fillRect(FC_X + 12, FT_CLOCK.y + FT_CLOCK.h - 7, max(2, (int)(140 * (msDay % L) / L)), 3, odd ? AMBER : ACCENT);
+  snprintf(t, sizeof t, "TX %s  %d Hz", ft8St.txodd ? "ODD" : "EVEN", ft8St.txhz);
+  G->setTextDatum(middle_right);
+  G->setTextColor(AMBER, PANEL);
+  G->drawString(t, FC_X + FC_W - 12, FT_CLOCK.y + FT_CLOCK.h / 2);
+  // the station picked (or jeSDR's), and the transmitter
+  dgBox(FT_QSO, nullptr);
+  char dx[16] = "", grid[8] = "", msg[40] = "";
+  if (dgPick >= 0) { ft8Sender(ft8[dgPick].msg, dx, grid); strlcpy(msg, ft8[dgPick].msg, sizeof msg); }
+  else if (ft8St.dx[0]) { strlcpy(dx, ft8St.dx, sizeof dx); strlcpy(grid, ft8St.dxgrid, sizeof grid); snprintf(msg, sizeof msg, "X %s %s", dx, grid); }
+  const int x = FC_X + 12;
+  G->setTextDatum(top_left);
+  G->setFont(&fonts::FreeSansBold12pt7b);
+  G->setTextColor(dx[0] ? TEXT : DIM, PANEL);
+  int w = G->drawString(dx[0] ? dx : "tap a station", x, FT_QSO.y + 6);
+  if (dx[0]) {
+    char cty[22], dist[16];
+    ftWhere(msg, dx, cty, sizeof cty, dist, sizeof dist);
+    snprintf(t, sizeof t, "%s  %s  %s", grid, cty, dist);
+    G->setFont(&fonts::FreeSans9pt7b);
+    G->setTextColor(ACCENT, PANEL);
+    dgClipDraw(t, x + w + 10, FT_QSO.y + 10, FC_W - w - 34);
+  }
+  bool on = ft8St.busy || rig.ptt;
+  if (on && rig.ptt && rig.watts >= 0) snprintf(t, sizeof t, "TX %.0fW %.1f:1 %s", rig.watts, rig.swr > 0 ? rig.swr : 1.0f, ft8St.cur);
+  else if (on) snprintf(t, sizeof t, "TX  %s", ft8St.cur);
   else if (ft8St.txen) snprintf(t, sizeof t, "next: %s", ft8St.cur[0] ? ft8St.cur : "(enabled)");
-  else snprintf(t, sizeof t, "TX off");
-  tft.setFont(&fonts::FreeMonoBold12pt7b);
-  tft.setTextColor(on ? RED : (ft8St.txen ? AMBER : DIM), PANEL);
-  dgClipDraw(t, x, FT_QSO.y + 50, FT_QSO.w - 28);
-  const char* st = dgStatus();
-  if (!st[0] && ft8St.note[0] && millis() - ft8St.noteAt < 30000) st = ft8St.note;
-  tft.setFont(&fonts::FreeSans9pt7b);
-  tft.setTextColor(AMBER, PANEL);
-  dgClipDraw(st, x, FT_QSO.y + 84, FT_QSO.w - 28);
+  else {
+    const char* st = dgStatus();
+    if (!st[0] && ft8St.note[0] && millis() - ft8St.noteAt < 30000) st = ft8St.note;
+    snprintf(t, sizeof t, "%s", st[0] ? st : "TX off");
+  }
+  G->setFont(&fonts::FreeMonoBold12pt7b);
+  G->setTextColor(on ? RED : (ft8St.txen ? AMBER : DIM), PANEL);
+  dgClipDraw(t, x, FT_QSO.y + 40, FC_W - 24);
+  // the actions
   dgBtn(ftBtn(0), "CQ", GREEN);
   dgBtn(ftBtn(1), "ANSWER", dgPick >= 0 ? ACCENT : EDGE);
   dgBtn(ftBtn(2), "LOG", dgPick >= 0 || ft8St.dx[0] ? ACCENT : EDGE);
   dgBtn(ftBtn(3), "HALT", RED, ft8St.txen || ft8St.busy);
 }
 
+// a channel of the slot map: transmit there, in that row's slots
+void ftPickChannel(int odd, int c) {
+  int hz = FT_LO + c * ftChHz() + (ftChHz() - 50) / 2;   // the signal's lowest tone, centered in the channel
+  char cmd[32];
+  snprintf(cmd, sizeof cmd, "ft8 txhz %d", hz);
+  if (!DEMO_MODE) consoleQueue(cmd);
+  if ((bool)odd != ft8St.txodd && !DEMO_MODE) consoleQueue(odd ? "ft8 parity odd" : "ft8 parity even");
+  ft8St.txhz = hz;
+  ft8St.txodd = odd;
+  bool busy[2][FT_CH_MAX];
+  ftBusy(busy);
+  char t[64];
+  snprintf(t, sizeof t, busy[odd][c] ? "TX %s %d Hz: a station is there" : "TX %s %d Hz (open)", odd ? "ODD" : "EVEN", hz);
+  dgNote(t);
+}
+
 void ftPress(int x, int y) {
   char why[48];
+  if (y < DG_Y) {                                 // the slot map: a finger is wider than a channel,
+    R e = ftCell(0, 0), o = ftCell(1, 0);         // so take the row it's nearest and the open channel
+    int odd = y >= (e.y + e.h + o.y) / 2 ? 1 : 0; // nearest the finger (up to 4 channels away)
+    int n = min(ftChannels(), FT_CH_MAX), c0 = -1;
+    for (int c = 0; c < n; c++) { R r = ftCell(odd, c); if (x < r.x + r.w + 1) { c0 = c; break; } }
+    if (c0 < 0) c0 = n - 1;
+    if (x < FT_MAP.x + MAP_LBL) c0 = 0;
+    bool busy[2][FT_CH_MAX];
+    ftBusy(busy);
+    int pick = c0;
+    for (int d = 0; d <= 4; d++) {
+      if (c0 - d >= 0 && !busy[odd][c0 - d]) { pick = c0 - d; break; }
+      if (c0 + d < n && !busy[odd][c0 + d]) { pick = c0 + d; break; }
+    }
+    ftPickChannel(odd, pick);
+    dgShownGen = 0xFFFFFFFF;
+    return;
+  }
   if (inR(ftBtn(0), x, y)) {
     if (!txAllowed(why, sizeof why)) dgNote(why);
     else { macroCommand("ft8 cq", "CQ"); dgNote("CQ: calling in the next slot"); }
   } else if (inR(ftBtn(1), x, y)) {
-    if (dgPick < 0) { dgNote("tap a decode first"); }
+    if (dgPick < 0) { dgNote("tap a station in the list first"); }
     else if (!txAllowed(why, sizeof why)) dgNote(why);
     else { char t[64]; snprintf(t, sizeof t, "answering %.40s", ft8[dgPick].msg); sendWsjtReply(ft8[dgPick]); dgNote(t); dgPick = -1; }
   } else if (inR(ftBtn(2), x, y)) {
     if (dgPick >= 0) { Ft8Decode d = ft8[dgPick]; dgPick = -1; showLogFromDecode(d); return; }
     if (ft8St.dx[0]) { showLogForm(ft8St.dx); strlcpy(lf.grid, ft8St.dxgrid, sizeof lf.grid); drawLogFormT5(); return; }
-    dgNote("tap a decode first");
+    dgNote("tap a station in the list first");
   } else if (inR(ftBtn(3), x, y)) { macroCommand("ft8 halt", "HALT"); dgNote("HALT sent"); }
+  else if (inR(ftCqSw(), x, y)) { ftCqOnly = !ftCqOnly; dgPick = -1; }
   else if (inR(FT_LIST, x, y)) {
-    int r = (y - FT_LIST.y - 28) / DG_ROW;
-    if (r >= 0 && r < min(ft8Count, ftRows())) { int idx = ftRowIdx(r); dgPick = dgPick == idx ? -1 : idx; }
+    int r = (y - FT_LIST.y - 30) / DG_ROW, idx[16];
+    int n = ftRowsShown(idx, min(ftRows(), 16));
+    if (y >= FT_LIST.y + 30 && r >= 0 && r < n) dgPick = dgPick == idx[r] ? -1 : idx[r];
   } else return;
   dgShownGen = 0xFFFFFFFF;                        // redraw
 }
@@ -180,8 +352,8 @@ R macBtn(int i) {
 
 // the last lines of a character ring, wrapped at cols; tx marks per character
 void drawTextRing(const DgStream& d, const R& r, int lines) {
-  tft.setFont(&fonts::FreeMono12pt7b);
-  int cw = max(1, (int)tft.textWidth("M"));
+  G->setFont(&fonts::FreeMono12pt7b);
+  int cw = max(1, (int)G->textWidth("M"));
   int cols = (r.w - 24) / cw;
   if (cols > 120) cols = 120;
   // walk back from the end to find the start of the last `lines` wrapped lines
@@ -202,7 +374,7 @@ void drawTextRing(const DgStream& d, const R& r, int lines) {
     col++;
   }
   int first = max(0, nl - lines);
-  tft.setTextDatum(top_left);
+  G->setTextDatum(top_left);
   for (int l = first; l < nl; l++) {
     uint32_t a = ls[l], b = l + 1 < nl ? ls[l + 1] : total;
     int y = r.y + 8 + (l - first) * DG_ROW, x = r.x + 12;
@@ -216,42 +388,42 @@ void drawTextRing(const DgStream& d, const R& r, int lines) {
         i++;
       }
       run[k] = 0;
-      tft.setTextColor(tx ? AMBER : TEXT, PANEL);
-      x += tft.drawString(run, x, y);
+      G->setTextColor(tx ? AMBER : TEXT, PANEL);
+      x += G->drawString(run, x, y);
     }
   }
 }
 
 void drawJttyLines(const R& r, int lines) {
-  tft.setFont(&fonts::FreeMono12pt7b);
-  tft.setTextDatum(top_left);
+  G->setFont(&fonts::FreeMono12pt7b);
+  G->setTextDatum(top_left);
   int first = max(0, jtN - lines);
   for (int i = first; i < jtN; i++) {
     const JtLine& l = jtLines[i];
     int y = r.y + 8 + (i - first) * DG_ROW;
     char hz[12];
     snprintf(hz, sizeof hz, "%4d", l.hz);
-    tft.setTextColor(DIM, PANEL);
-    int w = tft.drawString(hz, r.x + 12, y);
-    tft.setTextColor(l.tx ? AMBER : (l.done ? TEXT : ACCENT), PANEL);
+    G->setTextColor(DIM, PANEL);
+    int w = G->drawString(hz, r.x + 12, y);
+    G->setTextColor(l.tx ? AMBER : (l.done ? TEXT : ACCENT), PANEL);
     dgClipDraw(l.text, r.x + 12 + w + 16, y, r.w - w - 44);
   }
 }
 
 void drawTypedLine(const R& r, const char* hint) {
-  tft.fillRoundRect(r.x, r.y, r.w, r.h, 10, PANEL);
-  tft.drawRoundRect(r.x, r.y, r.w, r.h, 10, dgTyped.length() ? GREEN : EDGE);
-  tft.setFont(&fonts::FreeMono12pt7b);
-  tft.setTextDatum(middle_left);
+  G->fillRoundRect(r.x, r.y, r.w, r.h, 10, PANEL);
+  G->drawRoundRect(r.x, r.y, r.w, r.h, 10, dgTyped.length() ? GREEN : EDGE);
+  G->setFont(&fonts::FreeMono12pt7b);
+  G->setTextDatum(middle_left);
   if (dgTyped.length()) {
-    tft.setTextColor(TEXT, PANEL);
+    G->setTextColor(TEXT, PANEL);
     String t = dgTyped + "_";
-    while (t.length() > 1 && tft.textWidth(t.c_str()) > r.w - 28) t.remove(0, 1);   // the end shows
-    tft.drawString(t.c_str(), r.x + 14, r.y + r.h / 2);
+    while (t.length() > 1 && G->textWidth(t.c_str()) > r.w - 28) t.remove(0, 1);   // the end shows
+    G->drawString(t.c_str(), r.x + 14, r.y + r.h / 2);
   } else {
-    tft.setFont(&fonts::FreeSans12pt7b);
-    tft.setTextColor(DIM, PANEL);
-    tft.drawString(hint, r.x + 14, r.y + r.h / 2);
+    G->setFont(&fonts::FreeSans12pt7b);
+    G->setTextColor(DIM, PANEL);
+    G->drawString(hint, r.x + 14, r.y + r.h / 2);
   }
 }
 
@@ -267,17 +439,17 @@ void drawTextPanel() {
   if (st.busy || rig.ptt) snprintf(s, sizeof s, "%s  TX%s", m, st.queued ? "  (more to send)" : "");
   else snprintf(s, sizeof s, "%s  RX%s", m, st.hz ? "" : "");
   if (st.hz) { char h[16]; snprintf(h, sizeof h, "  %d Hz", st.hz); strlcat(s, h, sizeof s); }
-  tft.setFont(&fonts::FreeSans9pt7b);
-  tft.setTextDatum(top_right);
-  tft.setTextColor(st.busy || rig.ptt ? RED : DIM, PANEL);
-  tft.drawString(s, TT_RX.x + TT_RX.w - 12, TT_RX.y + 6);
+  G->setFont(&fonts::FreeSans9pt7b);
+  G->setTextDatum(top_right);
+  G->setTextColor(st.busy || rig.ptt ? RED : DIM, PANEL);
+  G->drawString(s, TT_RX.x + TT_RX.w - 12, TT_RX.y + 6);
   const char* ds = dgStatus();
-  if (ds[0]) { tft.setTextDatum(bottom_right); tft.setTextColor(AMBER, PANEL); tft.drawString(ds, TT_RX.x + TT_RX.w - 12, TT_RX.y + TT_RX.h - 6); }
+  if (ds[0]) { G->setTextDatum(bottom_right); G->setTextColor(AMBER, PANEL); G->drawString(ds, TT_RX.x + TT_RX.w - 12, TT_RX.y + TT_RX.h - 6); }
   if (!dgStream().n && !dgIsJtty() && dgLinked) {
-    tft.setFont(&fonts::FreeSans12pt7b);
-    tft.setTextDatum(middle_center);
-    tft.setTextColor(DIM, PANEL);
-    tft.drawString("Received text appears here", TT_RX.x + TT_RX.w / 2, TT_RX.y + TT_RX.h / 2);
+    G->setFont(&fonts::FreeSans12pt7b);
+    G->setTextDatum(middle_center);
+    G->setTextColor(DIM, PANEL);
+    G->drawString("Received text appears here", TT_RX.x + TT_RX.w / 2, TT_RX.y + TT_RX.h / 2);
   }
   drawTypedLine(TT_LINE, "Tap to type a message (or use a USB keyboard), then SEND");
   dgBtn(ttBtn(0), "SEND", dgTyped.length() ? GREEN : EDGE);
@@ -335,16 +507,16 @@ void drawJs8Panel() {
   for (int i = 0; i < JB_N; i++) if (jsBand[i].at) order[n++] = i;
   for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) if (jsBand[order[b]].at > jsBand[order[a]].at) { int t = order[a]; order[a] = order[b]; order[b] = t; }
   int rows = (JS_BAND.h - 30) / DG_ROW;
-  tft.setFont(&fonts::FreeMono12pt7b);
-  tft.setTextDatum(top_left);
+  G->setFont(&fonts::FreeMono12pt7b);
+  G->setTextDatum(top_left);
   for (int r = 0; r < min(n, rows); r++) {
     const Js8Band& b = jsBand[order[r]];
     char h[24];
     snprintf(h, sizeof h, "%4d %3d", b.off, b.snr);
     int y = JS_BAND.y + 28 + r * DG_ROW;
-    tft.setTextColor(DIM, PANEL);
-    int w = tft.drawString(h, JS_BAND.x + 12, y);
-    tft.setTextColor(b.done ? TEXT : ACCENT, PANEL);
+    G->setTextColor(DIM, PANEL);
+    int w = G->drawString(h, JS_BAND.x + 12, y);
+    G->setTextColor(b.done ? TEXT : ACCENT, PANEL);
     dgClipDraw(b.text, JS_BAND.x + 12 + w + 14, y, JS_BAND.w - w - 40);
   }
   // messages: the newest at the bottom
@@ -353,15 +525,15 @@ void drawJs8Panel() {
     const Js8Msg& m = jsMsg[i];
     char t[200];
     snprintf(t, sizeof t, "%s: %s %s", m.from, m.to, m.text);
-    tft.setTextColor(m.tx ? AMBER : (m.me ? GREEN : TEXT), PANEL);
+    G->setTextColor(m.tx ? AMBER : (m.me ? GREEN : TEXT), PANEL);
     dgClipDraw(t, JS_MSG.x + 12, JS_MSG.y + 28 + r * DG_ROW, JS_MSG.w - 24);
   }
   const char* ds = dgStatus();
   if (!ds[0] && js8Note[0]) ds = js8Note;
   if (ds[0]) {
-    tft.setFont(&fonts::FreeSans9pt7b);
-    tft.setTextDatum(top_left);
-    tft.setTextColor(AMBER, PANEL);
+    G->setFont(&fonts::FreeSans9pt7b);
+    G->setTextDatum(top_left);
+    G->setTextColor(AMBER, PANEL);
     dgClipDraw(ds, JS_MSG.x + 12, JS_MSG.y + 6, JS_MSG.w - 140);
   }
   drawTypedLine(JS_LINE, "Tap to type a message for JS8Call (e.g. W1ABC SNR?), then SEND");
@@ -384,20 +556,40 @@ void digiPoll(bool force) {
   int mode = cm[0] * 961 + cm[1] * 31 + cm[2];
   uint32_t ft8g = ft8Head * 1000u + ft8Count + (workedDirty ? 7 : 0);
   bool ftx = isFtxMode();
-  if (!force && mode == dgShownMode && dgGen == dgShownGen && (!ftx || ft8g == dgShownFt8)) {
-    static uint32_t tick = 0;                     // the notes expire; the link state changes
-    if (millis() - tick < 1000) return;
-    tick = millis();
-  }
+  static char shownStatus[72] = "";
+  static uint32_t lastDraw = 0;
+  static uint32_t slotTick = 0;                   // the slot clock counts down each second
+  if (ftx && millis() - slotTick >= 1000) { slotTick = millis(); force = true; }
+  const char* st = dgStatus();
+  bool changed = mode != dgShownMode || dgGen != dgShownGen || (ftx && ft8g != dgShownFt8) || strcmp(st, shownStatus);
+  if (!force && !changed) return;                // nothing new: leave the screen alone
+  if (!force && millis() - lastDraw < 150) return;   // at most one redraw per 150 ms
+  lastDraw = millis();
+  strlcpy(shownStatus, st, sizeof shownStatus);
   if (ftx && workedDirty) workedDirty = false;
   dgShownMode = mode; dgShownGen = dgGen; dgShownFt8 = ft8g;
   if (ftx && ft8Dirty) ft8Dirty = false;
-  tft.startWrite();
-  tft.fillRect(0, DG_Y, W, DG_H, BG);
-  if (ftx) { drawFtList(); drawFtQso(); }
+  if (!dgcTried) {                                // off screen, in PSRAM
+    dgcTried = true;
+    dgc.setColorDepth(16);
+    dgc.setPsram(true);
+    dgcOk = dgc.createSprite(W, H - TILE_H);      // down to FTx's bottom (the others stop higher)
+  }
+  G = dgcOk ? (lgfx::LovyanGFX*)&dgc : (lgfx::LovyanGFX*)&tft;
+  if (!dgcOk) tft.startWrite();
+  G->fillRect(0, DG_Y, W, (ftx ? FTX_BOT : DG_Y + DG_H) - DG_Y, BG);
+  if (ftx) { drawFtMap(); drawFtList(); drawFtControls(); }
   else if (dgIsJs8()) drawJs8Panel();
   else drawTextPanel();
+  if (dgcOk) {                                    // one push: no half-drawn frame on the screen
+    tft.startWrite();
+    int top = ftx ? MAP_Y : DG_Y;                 // FTx: the slot map above the panels too
+    tft.setClipRect(0, top, W, (ftx ? FTX_BOT : DG_Y + DG_H) - top);
+    dgc.pushSprite(0, 0);
+    tft.clearClipRect();
+  }
   tft.endWrite();
+  G = &tft;
 }
 
 void digiPress(int x, int y) {
@@ -425,10 +617,10 @@ void digiStripTap(int x) {
   else if (dgIsJs8()) { dgNote("JS8: set the offset in JS8Call"); digiPoll(true); return; }
   else { modeLower(m, sizeof m); snprintf(cmd, sizeof cmd, "%s txhz %d", m, off); }
   if (!DEMO_MODE) consoleQueue(cmd);
+  if (isFtxMode()) ft8St.txhz = off;
   char t[48];
   snprintf(t, sizeof t, "offset %d Hz", off);
   dgNote(t);
-  if (isFtxMode()) ft8St.txhz = off;
   digiPoll(true);
 }
 

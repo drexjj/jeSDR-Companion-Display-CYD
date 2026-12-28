@@ -72,7 +72,8 @@ void handleGetSettings() {
   j += S.pass.length() ? "true" : "false";
   j += ",\"host\":\"";
   j += jsonEsc(S.host);
-  j += "\",\"rot\":";
+  j += "\",\"radio\":" + String(S.radio) + ",\"hpsdrok\":" + String(HPSDR_OK) + ",\"smcal\":" + String(S.smCal);
+  j += ",\"rot\":";
   j += String(S.rot);
   j += ",\"invert\":";
   j += S.invert ? "true" : "false";
@@ -150,6 +151,8 @@ void handleGetSettings() {
   web.send(200, "application/json", j);
 }
 
+uint32_t radioRestartAt = 0;                       // SETUP's "Radio" changed: restart into it
+
 void handlePostSettings() {
   if (!webAuth()) return;
   bool net = false, rot = false;
@@ -168,6 +171,12 @@ void handlePostSettings() {
     String v = web.arg("host");
     v.trim();
     if (v.length() && v != S.host) { S.host = v; net = true; }
+    if (!v.length() && web.arg("radio") == "1" && S.host.length()) { S.host = ""; }   // HPSDR: empty = find it
+  }
+  if (web.hasArg("smcal")) S.smCal = constrain(web.arg("smcal").toInt(), -40, 40);   // HPSDR S-meter offset
+  if (web.hasArg("radio")) {                      // what the display talks to: takes a restart
+    int r = constrain(web.arg("radio").toInt(), 0, HPSDR_OK ? 1 : 0);
+    if (r != S.radio) { S.radio = r; radioRestartAt = millis() + 1500; }
   }
   if (web.hasArg("rot")) {
     int r = web.arg("rot").toInt();
@@ -187,7 +196,7 @@ void handlePostSettings() {
   }
   if (web.hasArg("span")) {
     long v = web.arg("span").toInt();
-    for (int k = 0; k < NSPANS; k++) if ((long)SPANS[k] == v && k != S.spanIdx) { S.spanIdx = k; uiWaterfallReset(); }
+    for (int k = 0; k < NSPANS; k++) if ((long)SPANS[k] == v && k != S.spanIdx && spanOk(k)) { S.spanIdx = k; uiWaterfallReset(); }
   }
   if (web.hasArg("iqinv")) S.inv = web.arg("iqinv") == "1";
   if (web.hasArg("peak"))  S.peakIdx  = constrain((int)web.arg("peak").toInt(), 0, 4);
