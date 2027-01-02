@@ -32,6 +32,9 @@ int pageCtl(const Page& pg, int i) {
 #ifdef UI_TAB5
   if (id == C_LOG) return C_COND;                 // the Tab5 has LOG in its bottom row instead
 #endif
+  if (id == C_MON && hpsdrMode()) return C_AB;    // HPSDR: VFO A/B where the TX monitor would be
+  if ((id == C_CESSB || id == C_HEARD) && hpsdrMode()) return C_TUNE;   // and TUNE for jeSDR's own
+  if (id == C_MACRO && hpsdrMode()) return C_REC;  // and the recorder for jeSDR's text macros
   return id;
 }
 
@@ -95,8 +98,15 @@ bool ctlSupported(int id) {
   const Ctl& c = CTL[id];
   if (hpsdrMode()) {                              // HPSDR: IF GAIN is the HL2's LNA gain; the rest is ours
     if (id == C_IFG || id == C_DRIVE || id == C_WPM) return true;
+    if (id == C_SPLIT || id == C_RIT || id == C_XIT || id == C_AB) return true;   // ours: the radio's NCOs
+    if (id == C_TUNE) return true;
+#if defined(HAL_AUDIO_TAB5)
+    if (id == C_COMP) return true;                // the speech processor (hp_mod.h)
+    if (id == C_REC) return true;                 // the recorder (web_audio.h)
+#endif
 #if defined(HAL_AUDIO_TAB5)
     if (id == C_AGC || id == C_FILTER || id == C_MIC) return true;
+    if (id == C_NR || id == C_NB || id == C_NOTCH || id == C_SQL) return true;   // the receiver's own (hp_demod.h)
     if (id == C_VOL) return volIsSpeaker();
 #endif
     return false;
@@ -147,6 +157,11 @@ String ctlValue(int id, bool longForm) {
     case K_AGC:
       return c.known ? agcName((int)c.value) : "--";
     case K_FILTER:
+      if (hpsdrMode() && pbShift) {               // "2.4k +0.3": dragged off where the mode puts it
+        char b[24];
+        snprintf(b, sizeof b, "%s %+.1f", bwText(rig.passband).c_str(), pbShift / 1000.0f);
+        return String(b);
+      }
       return bwText(rig.passband);
     case K_LOCAL:
       if (!cwOn) return "OFF";
@@ -166,6 +181,14 @@ String ctlValue(int id, bool longForm) {
       if (id == C_SPOTS) return String(spotCount());
       if (id == C_LOG) return "+QSO";
       if (id == C_COND) { int f = sfiNow(); return f >= 0 ? String("SFI ") + f : String("VIEW"); }
+      if (id == C_TUNE) return hp::tuneOn ? String("ON AIR") : String(S.tunePwrHp) + "%";
+      if (id == C_REC) { static const char* const R[6] = {"OPEN", "REC", "REC MSG", "PLAY", "PLAY", "SENDING"}; return R[recState() % 6]; }
+      if (id == C_AB) {                           // VFO B, kHz
+        if (!splitTxHz) return "A=B";
+        char b[16];
+        snprintf(b, sizeof b, "%.1f", splitTxHz / 1000.0);
+        return String(b);
+      }
       return ft8Count ? String(ft8Count) : String("--");
     case K_OFFSET: {
       if (!c.on && !longForm) return "OFF";
@@ -180,7 +203,7 @@ String ctlValue(int id, bool longForm) {
 bool ctlActive(int id) {
   const Ctl& c = CTL[id];
   if (c.kind == K_LOCAL)  return cwOn;
-  if (c.kind == K_ACTION) return (id == C_FT8 && ft8Unseen) || (id == C_ZERO && cwOn && cwLocked);
+  if (c.kind == K_ACTION) return (id == C_FT8 && ft8Unseen) || (id == C_ZERO && cwOn && cwLocked) || (id == C_TUNE && hp::tuneOn) || (id == C_REC && recState());
   return (c.kind == K_FUNC || c.kind == K_TCIFUNC || c.kind == K_SPLIT || c.kind == K_OFFSET ||
           c.kind == K_CYCLE || c.kind == K_CONFLAG) && c.known && c.on;
 }
@@ -189,9 +212,16 @@ void ctlSendLevel(int id) {
   if (hpsdrMode() && id != C_VOL) {               // the HL2's LNA: 0..100 here = -12..+48 dB
     const Ctl& h = CTL[id];
     if (id == C_IFG) hp::setLna((int)lroundf(h.value * 60 / 100));
-    else if (id == C_DRIVE) { S.driveHp = constrain((int)lroundf(h.value * 100), 0, 100); hp::setDrive(S.driveHp); volSaveAt = millis(); }
+    else if (id == C_DRIVE) {
+      S.driveHp = constrain((int)lroundf(h.value * 100), 0, 100);
+      hp::setDrive(S.driveHp);
+      int b = bandIndex(rig.freq);
+      if (b >= 0 && b < 9) S.driveBand[b] = S.driveHp;   // each band keeps its own
+      volSaveAt = millis();
+    }
     else if (id == C_MIC)   { S.micHp = constrain((int)lroundf(h.value * 100), 0, 100); volSaveAt = millis(); }
     else if (id == C_WPM)   { S.wpmHp = constrain((int)lroundf(h.value), 5, 50); hp::wpm = S.wpmHp; volSaveAt = millis(); }
+    else if (id == C_SQL)   { S.sqlHp = constrain((int)lroundf(h.value * 100), 0, 100); volSaveAt = millis(); }
     return;
   }
   Ctl& c = CTL[id];
@@ -215,6 +245,7 @@ void ctlSendLevel(int id) {
 
 void ctlSendOffset(int id) {
   Ctl& c = CTL[id];
+  if (hpsdrMode()) { applyHpFreqs(); dScope = true; return; }   // RIT in the receiver, XIT on the TX NCO
   char cmd[48];
   snprintf(cmd, sizeof cmd, "%s_offset:0,%d;", c.name, c.offset);
   tciQueue(cmd);
@@ -262,6 +293,61 @@ void ctlSetFraction(int id, float t) {
   dCtl = dSub = dPanel = true;
 }
 
+// ---- HPSDR: the filter's shift and per-mode memories, the manual notch, RIT / XIT, split, VFO B ----
+int pbShift = 0;
+uint32_t notchRf[4] = {0, 0, 0, 0};
+int hpFam() {                                     // the filter memory for the mode: SSB, CW, AM, FM, DIGI
+  if (isCwMode()) return 1;
+  if (!strcmp(rig.mode, "AM")) return 2;
+  if (!strcmp(rig.mode, "FM")) return 3;
+  if (!strncmp(rig.mode, "DIG", 3) || !strncmp(rig.mode, "PKT", 3)) return 4;
+  return 0;
+}
+int ritNow() { return hpsdrMode() && CTL[C_RIT].on ? CTL[C_RIT].offset : 0; }
+int xitNow() { return hpsdrMode() && CTL[C_XIT].on ? CTL[C_XIT].offset : 0; }
+void hpFilterRecall() { int f = hpFam(); rig.passband = S.pbW[f]; pbShift = S.pbS[f]; }
+void hpFilterSave() { int f = hpFam(); S.pbW[f] = rig.passband; S.pbS[f] = pbShift; volSaveAt = millis(); }
+// the radio's receive and transmit NCOs: RX on the dial (RIT is done in the receiver), TX on VFO B
+// in split, plus XIT
+void applyHpFreqs() {
+  if (!hpsdrMode() || !rig.freq) return;
+  static int lastBand = -2;                       // DRIVE per band: a new band brings its own
+  int b = bandIndex(rig.freq);
+  if (b != lastBand) {
+    lastBand = b;
+    if (b >= 0 && b < 9 && S.driveBand[b] <= 100 && S.driveBand[b] != S.driveHp) {
+      S.driveHp = S.driveBand[b];
+      CTL[C_DRIVE].value = S.driveHp / 100.0f;
+      hp::setDrive(S.driveHp);
+      dCtl = true;
+    }
+  }
+  uint32_t tx = (CTL[C_SPLIT].on && splitTxHz) ? splitTxHz : rig.freq;
+  hp::tuneRx(rig.freq);
+  hp::tuneTx((uint32_t)((int64_t)tx + xitNow()));
+}
+// new filter edges, Hz from the dial (without RIT): a width, and a shift from where the mode puts it
+void hpSetEdges(int lo, int hi) {
+  if (hi < lo) { int t = lo; lo = hi; hi = t; }
+  int fam = hpFam(), maxW = fam == 3 ? 15000 : (fam == 2 ? 7000 : 3600);
+  int w = constrain(hi - lo, 50, maxW);
+  rig.passband = w;
+  int bl, bh;
+  passbandHz(bl, bh);                             // where the mode puts that width
+  pbShift = constrain(lo - bl, -3500, 3500);
+  hpFilterSave();
+  dSub = dCtl = dScope = true;
+}
+// VFO A/B: swap them (B empty: B = A first)
+void abSwap() {
+  if (!hpsdrMode() || !rig.freq || locked) return;
+  if (!splitTxHz) splitTxHz = rig.freq;
+  else { uint32_t a = rig.freq; setFreq(splitTxHz); splitTxHz = a; }
+  splitFromSpot = false;
+  applyHpFreqs();
+  dHeader = dSub = dCtl = dScope = true;
+}
+
 void filterPresets(const int*& p, int& n) {
   static const int SSB[] = {1800, 2100, 2400, 2700, 3000};
   static const int CWP[] = {250, 500, 800, 1200, 2400};
@@ -289,6 +375,7 @@ void closePanel() {
 
 // read one control back from rigctld; marks the UI dirty only if something changed
 void ctlRead(int id) {
+  if (hpsdrMode()) return;                        // nothing to ask: the settings are ours
   Ctl& c = CTL[id];
   String r[2];
   char cmd[40];
@@ -438,11 +525,13 @@ void ctlToggle(int id) {
   switch (c.kind) {
     case K_FUNC:
       c.on = !c.on; c.known = true;
+      if (hpsdrMode()) { if (id == C_NB) { S.nbHp = c.on; volSaveAt = millis(); } break; }   // the receiver's own
       snprintf(cmd, sizeof cmd, "U %s %d", c.name, c.on ? 1 : 0);
       rigSet(cmd);
       break;
     case K_TCIFUNC:
       c.on = !c.on; c.known = true;
+      if (hpsdrMode()) { if (id == C_NOTCH) { S.anfHp = c.on; volSaveAt = millis(); } break; }   // auto-notch
       snprintf(cmd, sizeof cmd, "%s:0,%s;", c.name, c.on ? "true" : "false");
       tciQueue(cmd);
       break;
@@ -463,19 +552,31 @@ void ctlToggle(int id) {
       int i = 0;
       while (i < n && p[i] <= rig.passband) i++;
       rig.passband = p[i % n];
-      if (hpsdrMode()) { dSub = dCtl = dScope = true; break; }   // our own filter (hp_demod.h)
+      if (hpsdrMode()) { pbShift = 0; hpFilterSave(); dSub = dCtl = dScope = true; break; }   // our own filter (hp_demod.h)
       snprintf(cmd, sizeof cmd, "M %s %d", rig.mode, rig.passband);
       rigSet(cmd);
       break;
     }
     case K_SPLIT:
       c.on = !c.on; c.known = true;
+      if (hpsdrMode()) {                          // TX on VFO B (B empty: B = A)
+        if (c.on && !splitTxHz) splitTxHz = rig.freq;
+        splitFromSpot = false;
+        applyHpFreqs();
+        dSub = dScope = true;
+        break;
+      }
       rigSet(c.on ? "S 1 VFOB" : "S 0 VFOA");
       if (!c.on) { splitTxHz = 0; splitFromSpot = false; }
       break;
     case K_CYCLE:                                   // NR: 0 (OFF), 1 ... 10, then OFF again
       c.value = c.value >= c.maxV - 0.5f ? 0 : lroundf(c.value) + 1;
       c.on = c.value > 0; c.known = true;
+      if (hpsdrMode()) {                          // NR 0..10, COMP 0..10: ours
+        if (id == C_NR) { S.nrHp = (uint8_t)c.value; volSaveAt = millis(); }
+        if (id == C_COMP) { S.compHp = (uint8_t)c.value; volSaveAt = millis(); }
+        break;
+      }
       snprintf(cmd, sizeof cmd, "L %s %.2f", c.name, c.value / c.maxV);
       rigSet(cmd);
       break;

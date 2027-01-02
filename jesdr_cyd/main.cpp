@@ -96,6 +96,7 @@
 #include "core/solar.h"
 #include "core/wifi_watchdog.h"
 #include "core/web.h"
+#include "core/cat.h"     // HPSDR: CAT over the network (rigctld's protocol)
 #include "core/app.h"
 
 // ---- the screen: one version per board family, both behind core/ui_api.h ----

@@ -324,6 +324,70 @@ void onMemPress(int x, int y) {
   }
 }
 
+// ---------------- the recorder (HPSDR) ----------------
+// A QSO: what's heard and what's sent, up to a minute. A message: the microphone, up to 20 s, to
+// hear or to send (SEND keys the transmitter for its length; voice modes).
+uint32_t recDrawnAt = 0;
+void drawRecT5() {
+  page = PG_REC;
+  recDrawnAt = millis();
+  bool ok = recBegin();
+  tft.startWrite();
+  tft.fillScreen(BG);
+  drawTitle("Recorder", nullptr);
+  int st = recState();
+  static const char* const ST[6] = {"", "recording the QSO", "recording the message", "playing the QSO", "playing the message", "sending the message"};
+  for (int k = 0; k < 2; k++) {
+    bool qso = k == 0;
+    int y = TITLE_H + 40 + k * 170;
+    tft.fillRoundRect(16, y, W - 32, 150, 14, PANEL);
+    tft.drawRoundRect(16, y, W - 32, 150, 14, EDGE);
+    tft.setFont(&fonts::FreeSansBold18pt7b);
+    tft.setTextDatum(top_left);
+    tft.setTextColor(TEXT, PANEL);
+    tft.drawString(qso ? "QSO" : "Message", 40, y + 20);
+    tft.setFont(&fonts::FreeSans12pt7b);
+    tft.setTextColor(DIM, PANEL);
+    tft.drawString(qso ? "what's heard, and your side while you talk: up to 60 s"
+                       : "the microphone alone: up to 20 s, to hear or to send (a voice keyer)", 40, y + 64);
+    float len = recSecs(qso), max_ = qso ? 60 : 20;
+    bool busy = (qso && (st == 1 || st == 3)) || (!qso && (st == 2 || st == 4 || st == 5));
+    char b[80];
+    if (!ok) snprintf(b, sizeof b, "no memory for the recorder");
+    else if (busy && st >= 3) snprintf(b, sizeof b, "%s: %.0f of %.0f s", ST[st], recPosSecs(), len);
+    else if (busy) snprintf(b, sizeof b, "%s: %.0f s of %.0f", ST[st], len, max_);
+    else if (len > 0) snprintf(b, sizeof b, "%.0f s recorded", len);
+    else snprintf(b, sizeof b, "empty");
+    tft.setTextColor(busy ? (st == 5 ? RED : AMBER) : TEXT, PANEL);
+    tft.drawString(b, 40, y + 104);
+    int bx = 40 + 300, bw = (W - 32 - 300 - 48) * (busy && st >= 3 ? 1 : 0);
+    if (busy && st >= 3 && len > 0) { tft.fillRect(bx, y + 112, (int)(bw * min(1.0f, recPosSecs() / len)), 12, ACCENT); }
+  }
+  drawBot(0, 6, "REC QSO", st == 1 ? RED : ACCENT);
+  drawBot(1, 6, "PLAY QSO", st == 3 ? GREEN : ACCENT);
+  drawBot(2, 6, "REC MSG", st == 2 ? RED : ACCENT);
+  drawBot(3, 6, "PLAY MSG", st == 4 ? GREEN : ACCENT);
+  drawBot(4, 6, "SEND MSG", st == 5 ? RED : (isCwMode() ? EDGE : AMBER));
+  drawBot(5, 6, "STOP", st ? TEXT : EDGE);
+  tft.endWrite();
+}
+void onRecPress(int x, int y) {
+  if (hitBack(x, y)) { if (recState() == 3 || recState() == 4) recStop(); drawAll(); return; }
+  for (int k = 0; k < 6; k++) {
+    if (!inR(botBtn(k, 6), x, y)) continue;
+    switch (k) {
+      case 0: recStart(true); break;
+      case 1: recPlay(true); break;
+      case 2: recStart(false); break;
+      case 3: recPlay(false); break;
+      case 4: recSend(); break;
+      case 5: recStop(); break;
+    }
+    drawRecT5();
+    return;
+  }
+}
+
 // ---------------- solar conditions ----------------
 uint32_t condDrawnAt = 0;
 void drawCondT5() {
@@ -455,6 +519,7 @@ bool screensPress(int x, int y) {
     case PG_SPOTS:  onSpotsPress(x, y); return true;
     case PG_MACROS: onMacrosPress(x, y); return true;
     case PG_MEM:    onMemPress(x, y); return true;
+    case PG_REC:    onRecPress(x, y); return true;
     case PG_COND:   onCondPress(x, y); return true;
     case PG_POWER:  onPowerPress(x, y); return true;
     case PG_HEARD:  onHeardPress(x, y); return true;
@@ -482,6 +547,7 @@ void screensPoll() {                                   // live updates while a p
   else if (page == PG_SPOTS && spotGen != spotsDrawnGen && millis() - spotsDrawnAt > 2000) drawSpotsT5();
   else if (page == PG_COND && (solarDirty || millis() - condDrawnAt > 60000)) drawCondT5();   // the grey line moves
   else if (page == PG_HEARD && heardDirty && millis() - heardDrawnAt > 3000) drawHeardT5();
+  else if (page == PG_REC && millis() - recDrawnAt > (recState() ? 500u : 3000u)) drawRecT5();   // the times move
   else if (page == PG_MACROS) {
     static bool lastPtt = false;
     if (rig.ptt != lastPtt || jmodeChanged) { lastPtt = rig.ptt; jmodeChanged = false; drawMacrosT5(); }

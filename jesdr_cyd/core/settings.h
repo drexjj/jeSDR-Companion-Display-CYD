@@ -9,9 +9,9 @@ char knobMsg[64] = "";                          // why the tuning knob isn't run
 // ============================================================================
 // Settings (NVS)
 // ============================================================================
-// 96 kHz: HPSDR radios only (the HL2 then streams at 96 kHz); jeSDR's IQ stream is 48 kHz wide.
+// 96 and 192 kHz: HPSDR radios only (the HL2 then streams at that rate); jeSDR's IQ stream is 48 kHz wide.
 // (Added at the end so a saved span keeps its meaning.)
-const uint32_t SPANS[] = {48000, 24000, 12000, 6000, 96000};
+const uint32_t SPANS[] = {48000, 24000, 12000, 6000, 96000, 192000};
 const int NSPANS = sizeof(SPANS) / sizeof(SPANS[0]);
 bool spanOk(int i) { return SPANS[i] <= 48000 || hpsdrMode(); }
 int nextSpan(int i) {                             // the span a tap on SPAN goes to
@@ -36,6 +36,7 @@ struct Settings {
   bool swapRB = false;      // swap red and blue (panels shipped with either color order)
   bool calValid = false;    // touch calibration present
   uint8_t peakIdx = 2;      // spectrum peak hold: index into PEAK_S
+  uint8_t avgHp = 1;        // HPSDR: spectrum averaging, 0 off .. 3 high (AVG_K)
   uint8_t wfBlk = 2;        // waterfall black level: index into WF_BLACK
   uint8_t wfCon = 2;        // waterfall contrast: index into WF_CONTRAST (High)
   uint8_t bandPlan = 1;     // band-plan strip: 0 off, 1 auto (from grid), 2..4 = IARU region 1..3
@@ -56,6 +57,28 @@ struct Settings {
   uint8_t micHp = 50;       // HPSDR: microphone gain, % (-10..+30 dB)
   uint8_t wpmHp = 20;       // HPSDR: the keyer's speed
   int8_t smCal = 0;         // HPSDR: S-meter offset, dB (to match a known signal)
+  uint8_t nrHp = 0, sqlHp = 0;        // HPSDR receiver: NR 0..10, squelch 0..100 %
+  bool nbHp = false, anfHp = false;   //   noise blanker, auto-notch
+  int16_t pbW[5] = {2700, 500, 6000, 10000, 2700};   // HPSDR: each mode's filter width (SSB, CW, AM, FM, DIGI)
+  int16_t pbS[5] = {0, 0, 0, 0, 0};                  //   and shift, Hz
+  // HPSDR transmit (SETUP's TX rows): speech processing, VOX, monitor, CW, TUNE, amplifier
+  uint8_t compHp = 0;                  // COMP 0 (off) .. 10
+  int8_t eqHp[3] = {0, 0, 0};          // TX EQ: 250 Hz, 1.2 kHz, 2.5 kHz, -12..+12 dB
+  uint8_t voxHp = 0;                   // VOX: 0 off, 1..5 sensitivity
+  uint16_t voxHangHp = 500;            // ms the VOX holds after speech
+  uint8_t monHp = 0;                   // TX monitor, % (0 off)
+  uint8_t keyHp = 0;                   // the HL2's key input: 0 off, 1 straight, 2 iambic, 3 iambic reversed
+  uint8_t sideHp = 30;                 // CW sidetone, % (0 off)
+  uint16_t hangHp = 300;               // CW break-in delay, ms
+  uint8_t tunePwrHp = 25;              // TUNE drive, %
+  uint8_t ampOcHp = 0;                 // amplifier keying on open-collector output 1..7 (0 off)
+  uint8_t ampDlyHp = 30;               // ms from keying the amplifier to RF
+  uint8_t driveBand[9] = {255, 255, 255, 255, 255, 255, 255, 255, 255};   // DRIVE per band (255: not set)
+  uint8_t agcThrHp = 100;              // HPSDR: the AGC threshold, the most gain it gives, dB (60..120)
+  struct Stack { uint32_t hz; char mode[8]; };
+  Stack bstk[9][3] = {};               // HPSDR: band stacking, three per band (0 Hz: not used yet)
+  uint8_t bidx[9] = {};                //   the one each band is on
+  bool catHp = false;                  // HPSDR: the CAT server (rigctld's protocol, TCP port 4532)
   String call, grid;        // the station call and grid, kept here too (jeSDR keeps its own)
   bool usbPwr = false;      // Tab5: 5 V on the USB-A port (a USB knob, keyboard or mouse); off saves power and heat
   int8_t knA = KNOB_A, knB = KNOB_B, knSw = KNOB_SW;   // its pins (-1 = none)
@@ -127,6 +150,7 @@ void loadSettings() {
   S.invert  = prefs.getBool("invert", DEFAULT_INVERT);
   S.swapRB  = prefs.getBool("swaprb", false);
   S.peakIdx  = prefs.getUChar("peak", 2);
+  S.avgHp    = min((int)prefs.getUChar("avgHp", 1), 3);
   S.wfBlk    = prefs.getUChar("wfblk", 2);
   S.wfCon    = prefs.getUChar("wfcon", 2);
   S.bandPlan = prefs.getUChar("bplan", 1);
@@ -142,12 +166,39 @@ void loadSettings() {
   S.solar     = prefs.getBool("solar", true);
   S.knob      = prefs.getBool("knob", false);
   S.usbPwr    = prefs.getBool("usbPwr", false);
-  S.radio     = min((int)prefs.getUChar("radio", 0), 1);
+  S.radio     = HPSDR_OK ? RADIO_HPSDR1 : RADIO_JESDR;   // fixed by the build (protos.h)
   S.agcHp     = prefs.getUChar("agcHp", 5);
   S.driveHp   = min((int)prefs.getUChar("driveHp", 50), 100);
   S.micHp     = min((int)prefs.getUChar("micHp", 50), 100);
   S.wpmHp     = constrain((int)prefs.getUChar("wpmHp", 20), 5, 50);
   S.smCal     = constrain((int)prefs.getChar("smCal", 0), -40, 40);
+  S.nrHp      = min((int)prefs.getUChar("nrHp", 0), 10);
+  S.sqlHp     = min((int)prefs.getUChar("sqlHp", 0), 100);
+  S.nbHp      = prefs.getBool("nbHp", false);
+  S.anfHp     = prefs.getBool("anfHp", false);
+  S.compHp    = min((int)prefs.getUChar("compHp", 0), 10);
+  for (int i = 0; i < 3; i++) { char k[8]; snprintf(k, sizeof k, "eq%d", i); S.eqHp[i] = constrain((int)prefs.getChar(k, 0), -12, 12); }
+  S.voxHp     = min((int)prefs.getUChar("voxHp", 0), 5);
+  S.voxHangHp = constrain((int)prefs.getUShort("voxHang", 500), 100, 3000);
+  S.monHp     = min((int)prefs.getUChar("monHp", 0), 100);
+  S.keyHp     = min((int)prefs.getUChar("keyHp", 0), 3);
+  S.sideHp    = min((int)prefs.getUChar("sideHp", 30), 100);
+  S.hangHp    = constrain((int)prefs.getUShort("hangHp", 300), 50, 1000);
+  S.tunePwrHp = constrain((int)prefs.getUChar("tunePwr", 25), 5, 100);
+  S.ampOcHp   = min((int)prefs.getUChar("ampOc", 0), 7);
+  S.ampDlyHp  = constrain((int)prefs.getUChar("ampDly", 30), 5, 200);
+  if (prefs.getBytesLength("drvB") == sizeof S.driveBand) prefs.getBytes("drvB", S.driveBand, sizeof S.driveBand);
+  S.agcThrHp  = constrain((int)prefs.getUChar("agcThr", 100), 60, 120);
+  if (prefs.getBytesLength("bstk") == sizeof S.bstk) prefs.getBytes("bstk", S.bstk, sizeof S.bstk);
+  if (prefs.getBytesLength("bidx") == sizeof S.bidx) prefs.getBytes("bidx", S.bidx, sizeof S.bidx);
+  for (auto& r : S.bstk) for (auto& e : r) e.mode[7] = 0;
+  for (auto& i : S.bidx) if (i > 2) i = 0;
+  S.catHp     = prefs.getBool("catHp", false);
+  if (prefs.getBytesLength("pbHp") == sizeof S.pbW + sizeof S.pbS) {
+    int16_t b[10];
+    prefs.getBytes("pbHp", b, sizeof b);
+    for (int i = 0; i < 5; i++) { S.pbW[i] = constrain((int)b[i], 50, 15000); S.pbS[i] = constrain((int)b[5 + i], -3500, 3500); }
+  }
   S.call      = prefs.getString("mycall", "");
   S.grid      = prefs.getString("mygrid", "");
   if (S.agcHp != 0 && S.agcHp != 2 && S.agcHp != 3 && S.agcHp != 5) S.agcHp = 5;
@@ -174,7 +225,7 @@ void loadSettings() {
   prefs.end();
   if (S.rot > 3) S.rot = 1;
   if (S.spanIdx >= NSPANS) S.spanIdx = 1;
-  if (SPANS[S.spanIdx] > 48000 && S.radio != RADIO_HPSDR1) S.spanIdx = 0;   // (96 kHz: HPSDR only)
+  if (SPANS[S.spanIdx] > 48000 && S.radio != RADIO_HPSDR1) S.spanIdx = 0;   // (96 and 192 kHz: HPSDR only)
   if (S.peakIdx > 4) S.peakIdx = 2;
   if (S.wfBlk > 5) S.wfBlk = 2;
   if (S.wfCon > 3) S.wfCon = 2;
@@ -195,6 +246,7 @@ void saveSettings() {
   prefs.putBool("invert", S.invert);
   prefs.putBool("swaprb", S.swapRB);
   prefs.putUChar("peak", S.peakIdx);
+  prefs.putUChar("avgHp", S.avgHp);
   prefs.putUChar("wfblk", S.wfBlk);
   prefs.putUChar("wfcon", S.wfCon);
   prefs.putUChar("bplan", S.bandPlan);
@@ -216,6 +268,31 @@ void saveSettings() {
   prefs.putUChar("micHp", S.micHp);
   prefs.putUChar("wpmHp", S.wpmHp);
   prefs.putChar("smCal", S.smCal);
+  prefs.putUChar("nrHp", S.nrHp);
+  prefs.putUChar("sqlHp", S.sqlHp);
+  prefs.putBool("nbHp", S.nbHp);
+  prefs.putBool("anfHp", S.anfHp);
+  {
+    int16_t b[10];
+    for (int i = 0; i < 5; i++) { b[i] = S.pbW[i]; b[5 + i] = S.pbS[i]; }
+    prefs.putBytes("pbHp", b, sizeof b);
+  }
+  prefs.putUChar("compHp", S.compHp);
+  for (int i = 0; i < 3; i++) { char k[8]; snprintf(k, sizeof k, "eq%d", i); prefs.putChar(k, S.eqHp[i]); }
+  prefs.putUChar("voxHp", S.voxHp);
+  prefs.putUShort("voxHang", S.voxHangHp);
+  prefs.putUChar("monHp", S.monHp);
+  prefs.putUChar("keyHp", S.keyHp);
+  prefs.putUChar("sideHp", S.sideHp);
+  prefs.putUShort("hangHp", S.hangHp);
+  prefs.putUChar("tunePwr", S.tunePwrHp);
+  prefs.putUChar("ampOc", S.ampOcHp);
+  prefs.putUChar("ampDly", S.ampDlyHp);
+  prefs.putBytes("drvB", S.driveBand, sizeof S.driveBand);
+  prefs.putUChar("agcThr", S.agcThrHp);
+  prefs.putBytes("bstk", S.bstk, sizeof S.bstk);
+  prefs.putBytes("bidx", S.bidx, sizeof S.bidx);
+  prefs.putBool("catHp", S.catHp);
   prefs.putString("mycall", S.call);
   prefs.putString("mygrid", S.grid);
   prefs.putChar("knA", S.knA);

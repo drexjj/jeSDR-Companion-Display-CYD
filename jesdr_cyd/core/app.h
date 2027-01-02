@@ -38,6 +38,7 @@ void coreStartNetwork() {
   if (hpsdrMode()) {                                // an HPSDR radio, directly: none of jeSDR's links
     Serial.println("[boot] radio: HPSDR P1, directly (no jeSDR)");
     hp::begin();
+    catEnable(S.catHp);                             // SETUP > CAT server
   } else {
     xTaskCreatePinnedToCore(tciTask, "tci", 6144, nullptr, 1, &tciTaskH, 0);
     xTaskCreatePinnedToCore(consoleTask, "console", 5120, nullptr, 1, &conTaskH, 0);   // 4096 left under 700 bytes spare
@@ -59,6 +60,7 @@ void coreLoop() {
   if (millis() - memAt > 60000) { memAt = millis(); memReport("running"); }
   pollSerialCmd();
   pollWeb();
+  catPoll();                                      // (HPSDR) what a CAT program asked for
 #if !defined(UI_TAB5)
   if (volSaveAt && millis() - volSaveAt > 2000) { volSaveAt = 0; saveSettings(); }   // (the Tab5's screen loop does this)
 #endif
@@ -81,10 +83,21 @@ void coreLoop() {
     static uint32_t at = 0, lastN = 0;
     if (millis() - at >= 10000) {
       uint32_t n = iqSamples, secs = at ? (millis() - at) / 1000 : 0;
-      if (secs && n != lastN)
+      if (secs && n != lastN) {
+        String extra;
+#if HPSDR_OK
+        if (hpsdrMode()) {
+          char t[120];
+          snprintf(t, sizeof t, ", %lu packets lost; radio task %lu%% of core 0, receiver %lu%% of core 1; HL2 %.0f C",
+                   (unsigned long)hp::lost, (unsigned long)(hp::busyUs / (secs * 10000)),
+                   (unsigned long)(hp::hpRxBusyUs / (secs * 10000)), hp::tempC());
+          extra = t;
+          hp::busyUs = 0; hp::hpRxBusyUs = 0;
+        }
+#endif
         Serial.printf("[iq] %lu samples/s (the radio sends %lu), socket backlog up to %d KB%s\n",
-                      (unsigned long)((n - lastN) / secs), (unsigned long)iqRate, tciBacklogMax / 1024,
-                      hpsdrMode() ? (String(", ") + hp::lost + " packets lost").c_str() : "");
+                      (unsigned long)((n - lastN) / secs), (unsigned long)iqRate, tciBacklogMax / 1024, extra.c_str());
+      }
       at = millis(); lastN = n; tciBacklogMax = 0;
     }
   }

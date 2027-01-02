@@ -76,7 +76,7 @@ uint32_t conFlagAt = 0;          // when CESSB (a console ON/OFF setting) was la
 // ============================================================================
 enum CtlId { C_VOL, C_IFG, C_AGC, C_FILTER, C_NR, C_NB, C_NOTCH, C_SQL, C_DRIVE,
              C_MIC, C_COMP, C_MON, C_SPLIT, C_RIT, C_XIT, C_WPM, C_CWDEC, C_FT8, C_MACRO, C_ZERO, C_HEARD,
-             C_MEM, C_SPOTS, C_CESSB, C_LOG, C_COND, C_COUNT };
+             C_MEM, C_SPOTS, C_CESSB, C_LOG, C_COND, C_AB, C_TUNE, C_REC, C_COUNT };
 
 Ctl CTL[C_COUNT] = {
   //  label     kind       name             min    max    step   unit
@@ -110,6 +110,9 @@ Ctl CTL[C_COUNT] = {
   {"CESSB",   K_CONFLAG, "CESSB",         0,     0,     0,     "",     false, false, 0, false, 0},
   {"LOG",     K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},
   {"CONDITIONS", K_ACTION, "",             0,     0,     0,     "",     false, false, 0, false, 0},
+  {"VFO A/B", K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},   // HPSDR: swap A and B
+  {"TUNE",    K_ACTION,  "",              0,     0,     0,     "",     false, false, 0, false, 0},   // HPSDR: a carrier at TUNE power
+  {"RECORDER", K_ACTION, "",              0,     0,     0,     "",     false, false, 0, false, 0},   // HPSDR: QSO and message recorder
 };
 
 // control pages; the CW set is used in CW / CWR

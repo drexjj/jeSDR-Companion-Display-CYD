@@ -625,6 +625,7 @@ void tuneToSpot(uint32_t hz, uint32_t txHz) {
     CTL[C_SPLIT].on = CTL[C_SPLIT].known = true;
     splitTxHz = txHz;
     splitFromSpot = true;
+    applyHpFreqs();                               // (HPSDR: the TX NCO)
     dSub = dCtl = true;
   } else if (splitFromSpot && CTL[C_SPLIT].on) {
     rigSet("S 0 VFOA");
@@ -632,6 +633,7 @@ void tuneToSpot(uint32_t hz, uint32_t txHz) {
     CTL[C_SPLIT].on = false;
     splitTxHz = 0;
     splitFromSpot = false;
+    applyHpFreqs();
     dSub = dCtl = true;
   }
 }

@@ -304,14 +304,22 @@ void onWifiPress(int x, int y) {
 }
 
 // ---------------- SETUP: the CYD's settings, two columns of six, a page of twelve ----------------
-enum Row { SR_WIFI, SR_HOST, SR_RADIO, SR_MYCALL, SR_MYGRID, SR_ROT, SR_WF, SR_SPAN, SR_IQINV, SR_PEAK, SR_WFBLK, SR_WFCON, SR_BPLAN,
+enum Row { SR_WIFI, SR_HOST, SR_MYCALL, SR_MYGRID, SR_ROT, SR_WF, SR_SPAN, SR_IQINV, SR_PEAK,
+#if HPSDR_OK
+           SR_AVG, SR_AGCT, SR_CAT,
+#endif
+           SR_WFBLK, SR_WFCON, SR_BPLAN,
            SR_UNITS, SR_POTA, SR_CLUSTER, SR_SWRMAX, SR_BGUARD, SR_BRIGHT, SR_DIM, SR_NIGHT, SR_SOLAR,
-           SR_AUDIO, SR_VOL, SR_WKNOB, SR_USBPWR, SR_KNOB, SR_FW, SR_POWER, SR_RESET, SR_COUNT };
+           SR_AUDIO, SR_VOL, SR_WKNOB, SR_USBPWR, SR_KNOB,
+#if HPSDR_OK
+           SR_EQLO, SR_EQMID, SR_EQHI, SR_VOX, SR_VOXHANG, SR_MON,          // transmit
+           SR_KEYIN, SR_SIDE, SR_HANG, SR_TUNEPWR, SR_AMPOC, SR_AMPDLY,
+#endif
+           SR_FW, SR_POWER, SR_RESET, SR_COUNT };
 const int SR_PER_COL = 6, SR_PER_PAGE = 12, SR_PAGES = (SR_COUNT + SR_PER_PAGE - 1) / SR_PER_PAGE;
 const int CELL_W = (W - 48) / 2, CELL_H = 88;
 int setupPg = 0;
-uint32_t resetArmed = 0, fwArmed = 0, radioArmed = 0;
-uint8_t radioPend = 0;
+uint32_t resetArmed = 0, fwArmed = 0;
 
 R cellR(int i) {                          // i: row index on this page
   int col = i / SR_PER_COL, row = i % SR_PER_COL;
@@ -319,10 +327,19 @@ R cellR(int i) {                          // i: row index on this page
 }
 
 const char* rowName(int r) {
-  static const char* N[SR_COUNT] = {"Wi-Fi network", "Radio address", "Radio", "My call", "My grid", "Rotation", "Waterfall", "Span", "Flip IQ",
-    "Peak hold", "Waterfall black level", "Waterfall contrast", "Band plan", "Distance", "POTA spots",
+  static const char* N[SR_COUNT] = {"Wi-Fi network", HPSDR_OK ? "Radio address" : "jeSDR address", "My call", "My grid", "Rotation", "Waterfall", "Span", "Flip IQ",
+    "Peak hold",
+#if HPSDR_OK
+    "Averaging", "AGC threshold", "CAT server",
+#endif
+    "Waterfall black level", "Waterfall contrast", "Band plan", "Distance", "POTA spots",
     "Spot cluster", "SWR guard", "Band guard", "Brightness", "Dim after", "Night theme", "Solar data",
-    "Speaker", "Speaker volume", "Tuning knob", "USB-A port", "USB knob", "Firmware", "Power", "Reset settings"};
+    "Speaker", "Speaker volume", "Tuning knob", "USB-A port", "USB knob",
+#if HPSDR_OK
+    "TX EQ low (250 Hz)", "TX EQ mid (1.2 kHz)", "TX EQ high (2.5 kHz)", "VOX", "VOX delay", "TX monitor",
+    "HL2 key input", "CW sidetone", "CW break-in delay", "TUNE power", "Amplifier keying", "Amplifier delay",
+#endif
+    "Firmware", "Power", "Reset settings"};
   return N[r];
 }
 
@@ -335,9 +352,6 @@ String rowValue(int r, uint16_t& col) {
       col = AMBER; return S.ssid + "  (connecting)";
     case SR_HOST:   if (S.radio == RADIO_HPSDR1 && !S.host.length()) { col = DIM; return "found on the network"; }
                     return S.host;
-    case SR_RADIO:
-      if (radioArmed && millis() - radioArmed < 5000) { col = AMBER; return String(radioPend ? "HPSDR P1" : "jeSDR") + ": tap again to restart into it"; }
-      return S.radio == RADIO_HPSDR1 ? String("Hermes Lite 2 / HPSDR P1, directly") : String("jeSDR");
     case SR_MYCALL:
       if (!myCall[0]) { col = AMBER; return macrosLoaded ? "not set: tap to enter" : "--"; }
       return myCall;
@@ -350,6 +364,16 @@ String rowValue(int r, uint16_t& col) {
     case SR_SPAN:   return String(SPANS[S.spanIdx] / 1000) + " kHz";
     case SR_IQINV:  return S.inv ? "On" : "Off";
     case SR_PEAK:   return PEAK_S[S.peakIdx] ? String(PEAK_S[S.peakIdx]) + " s" : String("Off");
+#if HPSDR_OK
+    case SR_AGCT: return String(S.agcThrHp) + " dB most gain" + (S.agcThrHp >= 100 ? "" : " (weak signals quieter)");
+    case SR_CAT:
+      if (!S.catHp) { col = DIM; return "Off"; }
+      col = GREEN; return String("On: ") + WiFi.localIP().toString() + ":4532, Hamlib's NET rigctl" + catClients();
+    case SR_AVG: {
+      static const char* const A[4] = {"Off (each row as it comes)", "Low", "Medium", "High (steadiest)"};
+      return A[S.avgHp & 3];
+    }
+#endif
     case SR_WFBLK:  return (WF_BLACK[S.wfBlk] > 0 ? "+" : "") + String(WF_BLACK[S.wfBlk]) + " dB";
     case SR_WFCON:  return WF_CON_NAME[S.wfCon];
     case SR_BPLAN:
@@ -381,8 +405,41 @@ String rowValue(int r, uint16_t& col) {
       return knobMsg[0] ? String(knobMsg) : String("On");
     case SR_USBPWR:
       if (!S.usbPwr) { col = DIM; return "Off (saves power and heat)"; }
+#if HPSDR_OK
+      if (ue::present()) { col = ue::linkUp() ? GREEN : AMBER; return String("Ethernet adapter ") + ue::infoText(); }
+      col = GREEN; return "On (USB knob, keyboard, mouse or Ethernet adapter)";
+#else
       col = GREEN; return "On (USB knob, keyboard or mouse)";
+#endif
     case SR_KNOB:   return S.usbDiv == 1 ? "1 step a report" : String(S.usbDiv) + " reports a step (tap if it jumps or lags)";
+#if HPSDR_OK
+    case SR_EQLO: case SR_EQMID: case SR_EQHI: {
+      int v = S.eqHp[r - SR_EQLO];
+      if (!v) { col = DIM; return "0 dB (flat)"; }
+      char b[16]; snprintf(b, sizeof b, "%+d dB", v); return b;
+    }
+    case SR_VOX:
+      if (!S.voxHp) { col = DIM; return "Off"; }
+      col = GREEN; return String("On, sensitivity ") + S.voxHp + " of 5 (the speaker can't trip it)";
+    case SR_VOXHANG: return String(S.voxHangHp) + " ms after speech";
+    case SR_MON:
+      if (!S.monHp) { col = DIM; return "Off"; }
+      return String(S.monHp) + "% (headphones: the speaker feeds back)";
+    case SR_KEYIN: {
+      static const char* const K[4] = {"Off", "Straight key", "Iambic paddles", "Iambic paddles, reversed"};
+      if (!S.keyHp) col = DIM;
+      return S.keyHp ? String(K[S.keyHp]) + " (and its PTT)" : String(K[0]);
+    }
+    case SR_SIDE:
+      if (!S.sideHp) { col = DIM; return "Off"; }
+      return String(S.sideHp) + "%, 700 Hz";
+    case SR_HANG:    return String(S.hangHp) + " ms (semi break-in)";
+    case SR_TUNEPWR: return String(S.tunePwrHp) + "% of full drive";
+    case SR_AMPOC:
+      if (!S.ampOcHp) { col = DIM; return "Off"; }
+      col = AMBER; return String("Open collector ") + S.ampOcHp + " (not with the N2ADR filter board)";
+    case SR_AMPDLY:  return String(S.ampDlyHp) + " ms before RF";
+#endif
     case SR_FW:
       if (otaState == OTA_AVAIL) { col = GREEN; return String("v") + otaRemote + (fwArmed && millis() - fwArmed < 5000 ? ": tap again" : ": tap to install"); }
       col = DIM;
@@ -438,25 +495,6 @@ void onSetupPress(int x, int y) {
     switch (r) {
       case SR_WIFI:    scanWifi(); return;
       case SR_HOST:    showKeys(KB_HOST, S.radio == RADIO_HPSDR1 ? "The radio's IP (empty: find it on the network)" : "jeSDR's address (IP or host name)", S.host); return;
-      case SR_RADIO:
-        if (!HPSDR_OK) break;
-        if (radioArmed && millis() - radioArmed < 5000) {     // second tap: switch and restart
-          S.radio = radioPend;
-          saveSettings();
-          Serial.println("[boot] radio changed: restarting once the finger is off the screen");
-          // a restart in the middle of a touch read can leave the shared I2C bus (touch, display,
-          // speaker chip) in a state the next start trips over: wait for the touch to end
-          for (uint32_t t0 = millis(); millis() - t0 < 3000; ) {
-            M5.update();
-            if (!M5.Touch.getCount()) break;
-            delay(20);
-          }
-          delay(200);
-          ESP.restart();
-        }
-        radioPend = S.radio == RADIO_HPSDR1 ? RADIO_JESDR : RADIO_HPSDR1;
-        radioArmed = millis();
-        break;
       case SR_MYCALL:  showKeys(KB_MYCALL, "Your call sign (jeSDR's MYCALL: the log, macros and FT8 use it)", myCall); return;
       case SR_MYGRID:  showKeys(KB_MYGRID, "Your grid square, 4 or 6 characters (e.g. EN52 or EN52wa)", myGrid); return;
       case SR_ROT:
@@ -466,9 +504,14 @@ void onSetupPress(int x, int y) {
         drawSetup();
         return;
       case SR_WF:      S.wf = !S.wf; updateIqWanted(); break;
-      case SR_SPAN:    S.spanIdx = (S.spanIdx + 1) % NSPANS; break;
+      case SR_SPAN:    S.spanIdx = nextSpan(S.spanIdx); break;
       case SR_IQINV:   S.inv = !S.inv; break;
       case SR_PEAK:    S.peakIdx = (S.peakIdx + 1) % 5; break;
+#if HPSDR_OK
+      case SR_AVG:     S.avgHp = (S.avgHp + 1) % 4; break;
+      case SR_AGCT:    S.agcThrHp = S.agcThrHp >= 120 ? 60 : S.agcThrHp + 10; break;
+      case SR_CAT:     S.catHp = !S.catHp; catEnable(S.catHp); break;
+#endif
       case SR_WFBLK:   S.wfBlk = (S.wfBlk + 1) % 6; break;
       case SR_WFCON:   S.wfCon = (S.wfCon + 1) % 4; break;
       case SR_BPLAN:   S.bandPlan = (S.bandPlan + 1) % 5; break;
@@ -490,6 +533,22 @@ void onSetupPress(int x, int y) {
       case SR_WKNOB:   drawKnobT5(); return;
       case SR_USBPWR:  S.usbPwr = !S.usbPwr; ::uk::setPower(S.usbPwr); break;
       case SR_KNOB:    S.usbDiv = S.usbDiv >= 3 ? 1 : S.usbDiv + 1; break;
+#if HPSDR_OK
+      case SR_EQLO: case SR_EQMID: case SR_EQHI: {
+        int8_t& v = S.eqHp[r - SR_EQLO];
+        v = v >= 12 ? -12 : v + 3;
+        break;
+      }
+      case SR_VOX:     S.voxHp = (S.voxHp + 1) % 6; break;
+      case SR_VOXHANG: { static const uint16_t V[] = {250, 500, 750, 1000, 1500, 2000}; int i = 0; while (i < 6 && V[i] <= S.voxHangHp) i++; S.voxHangHp = V[i % 6]; break; }
+      case SR_MON:     S.monHp = S.monHp >= 100 ? 0 : S.monHp + 25; break;
+      case SR_KEYIN:   S.keyHp = (S.keyHp + 1) % 4; break;
+      case SR_SIDE:    { static const uint8_t V[] = {0, 10, 20, 30, 50, 70, 100}; int i = 0; while (i < 7 && V[i] <= S.sideHp) i++; S.sideHp = V[i % 7]; break; }
+      case SR_HANG:    { static const uint16_t V[] = {100, 200, 300, 500, 800, 1000}; int i = 0; while (i < 6 && V[i] <= S.hangHp) i++; S.hangHp = V[i % 6]; break; }
+      case SR_TUNEPWR: { static const uint8_t V[] = {10, 25, 50, 75, 100}; int i = 0; while (i < 5 && V[i] <= S.tunePwrHp) i++; S.tunePwrHp = V[i % 5]; break; }
+      case SR_AMPOC:   S.ampOcHp = (S.ampOcHp + 1) % 8; break;
+      case SR_AMPDLY:  { static const uint8_t V[] = {10, 20, 30, 50, 100}; int i = 0; while (i < 5 && V[i] <= S.ampDlyHp) i++; S.ampDlyHp = V[i % 5]; break; }
+#endif
       case SR_FW:
         if (otaState == OTA_CHECKING || otaState == OTA_RUNNING) break;
         if (otaState == OTA_AVAIL) {
@@ -660,13 +719,40 @@ void showModeSheet() {
   for (int i = 0; i < NMODES; i++) drawSheetCell(sheetCell(i, SH_COLS_M), modeLabel(MODES[i]), nullptr, !strcmp(cur, MODES[i]));
   tft.endWrite();
 }
+// a band chosen. HPSDR: band stacking, three places per band (frequency and mode); choosing the
+// band it's on moves to the next of them. The place it leaves keeps where it was.
+void bandSelect(int b) {
+  if (locked || b < 0 || b >= NBANDS) return;
+  if (!hpsdrMode() || b >= 9) { setFreq(bandMem[b]); return; }
+  int cur = bandIndex(rig.freq);
+  if (cur >= 0 && cur < 9) {
+    auto& e = S.bstk[cur][S.bidx[cur]];
+    e.hz = rig.freq;
+    strncpy(e.mode, curMode(), sizeof e.mode - 1); e.mode[sizeof e.mode - 1] = 0;
+  }
+  if (cur == b) S.bidx[b] = (S.bidx[b] + 1) % 3;
+  auto& e = S.bstk[b][S.bidx[b]];
+  if (!e.hz) {                                    // not used yet: SSB, CW, then the FT8 frequency
+    static const uint32_t FT8[9] = {3573000, 5357000, 7074000, 10136000, 14074000, 18100000, 21074000, 24915000, 28074000};
+    int k = S.bidx[b];
+    e.hz = k == 0 ? BANDS[b].def : (k == 1 ? BANDS[b].lo + 30000 : FT8[b]);
+    strcpy(e.mode, k == 1 ? "CW" : (k == 2 ? "DIGI" : (BANDS[b].def < 10000000 && b != 1 ? "LSB" : "USB")));
+  }
+  setFreq(e.hz);
+  if (strcmp(e.mode, curMode())) setMode(e.mode);
+  volSaveAt = millis();
+  char n[48];
+  snprintf(n, sizeof n, "%s  %d of 3: tap %s again for the next", BANDS[b].name, S.bidx[b] + 1, BANDS[b].name);
+  showNote(n);
+}
+
 void onSheetPress(int x, int y) {
   if (hitBack(x, y)) { drawAll(); return; }
   bool band = page == PG_BAND;
   int n = band ? NBANDS : NMODES, cols = band ? SH_COLS_B : SH_COLS_M;
   for (int i = 0; i < n; i++) {
     if (!inR(sheetCell(i, cols), x, y)) continue;
-    if (band) { if (!locked) setFreq(bandMem[i]); }
+    if (band) bandSelect(i);
     else setMode(MODES[i]);
     drawAll();
     return;

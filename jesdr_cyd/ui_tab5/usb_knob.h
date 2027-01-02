@@ -372,7 +372,19 @@ void inCb(usb_transfer_t* x) {
   f.busy = false;
 }
 
+}  // namespace uk
+#include "usb_eth.h"                          // HL2 build: a USB Ethernet adapter for a cable to the radio
+namespace uk {
+
 void closeDevice() {
+#if HPSDR_OK
+  if (ue::dev) {                                  // the Ethernet adapter
+    ue::close();
+    if (dev) usb_host_device_close(client, dev);
+    dev = nullptr; state = 0;
+    return;
+  }
+#endif
   for (int i = 0; i < nif; i++) {
     Iface& f = ifs[i];
     if (f.busy) { usb_host_endpoint_halt(dev, f.ep); usb_host_endpoint_flush(dev, f.ep); }
@@ -425,6 +437,39 @@ void openDevice(uint8_t addr) {
     }
     i += len;
   }
+#if HPSDR_OK
+  if (!nif && dd) {                               // an Ethernet adapter?
+    ue::Ecm e;
+    if (ue::parse(p, total, e)) {
+      if (ue::open(dev, e, dd->idVendor, dd->idProduct)) {
+        snprintf(devName, sizeof devName, "%04x:%04x", dd->idVendor, dd->idProduct);
+        state = 8;
+        return;
+      }
+    } else if (dd->bNumConfigurations > 1) {      // CDC-ECM may be in another configuration (Realtek, WCH)
+      usb_transfer_t* cx = nullptr;
+      uint8_t c = 0;
+      if (usb_host_transfer_alloc(1024 + sizeof(usb_setup_packet_t), 0, &cx) == ESP_OK) {
+        c = ue::findEcmConfig(cx, dd->bNumConfigurations);
+        usb_host_transfer_free(cx);
+      }
+      if (c && c != cfg->bConfigurationValue) {
+        Serial.printf("[usb] %04x:%04x has Ethernet (CDC-ECM) in configuration %d: starting it again in that one\n",
+                      dd->idVendor, dd->idProduct, c);
+        ue::learn(dd->idVendor, dd->idProduct, c);
+        usb_host_device_close(client, dev);
+        dev = nullptr;
+        state = 4;
+        usb_host_lib_set_root_port_power(false);
+        vTaskDelay(pdMS_TO_TICKS(400));
+        usb_host_lib_set_root_port_power(true);
+        return;
+      }
+    }
+    if (e.ncm) Serial.printf("[usb] %04x:%04x is a CDC-NCM Ethernet adapter: not supported yet (CDC-ECM ones are)\n", dd->idVendor, dd->idProduct);
+    else if (e.vendor && !e.ncm) Serial.printf("[usb] %04x:%04x: if this is an Ethernet adapter, it has no CDC-ECM mode (ASIX ones don't)\n", dd->idVendor, dd->idProduct);
+  }
+#endif
   if (!nif) {                                     // not a HID device: leave it alone
     Serial.printf("[usb] device %04x:%04x has no HID input\n", dd ? dd->idVendor : 0, dd ? dd->idProduct : 0);
     state = 2;
@@ -548,6 +593,9 @@ void clientTask(void*) {
 bool enumFilter(const usb_device_desc_t* d, uint8_t* bConfigurationValue) {
   Serial.printf("[usb] enumerating %04x:%04x\n", d ? d->idVendor : 0, d ? d->idProduct : 0);
   *bConfigurationValue = 1;
+#if HPSDR_OK
+  if (d) *bConfigurationValue = ue::cfgFor(d->idVendor, d->idProduct);   // an Ethernet adapter's CDC-ECM one
+#endif
   return true;
 }
 

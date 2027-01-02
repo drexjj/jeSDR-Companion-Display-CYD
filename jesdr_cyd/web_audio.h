@@ -26,7 +26,9 @@
 
 namespace wa {
 constexpr int RATE = 16000;
-constexpr int FRAME = 320;                   // 20 ms: one I2S pass, one microphone frame
+// 20 ms: one I2S pass, one microphone frame. The HL2 build: 5 ms, so the CW sidetone follows the key
+// (4 DMA buffers: 20 ms from the player to the speaker)
+constexpr int FRAME = HPSDR_OK ? 80 : 320;
 constexpr uint32_t RING = 32768;             // receive buffer, samples (2 s), in PSRAM
 constexpr uint32_t MRING = 8192;             // microphone buffer, samples
 constexpr uint32_t TARGET = RATE * 15 / 100; // play once 150 ms is buffered
@@ -44,6 +46,38 @@ volatile bool wantPtt = false;     // PTT held on the screen
 volatile bool keyed = false;       // "txweb" sent
 volatile bool stateDirty = false;  // keyed / up changed: redraw the header and status line
 volatile uint32_t underruns = 0;
+// HPSDR transmit extras (SETUP's TX rows): VOX, the TX monitor, the CW sidetone
+volatile uint32_t voxUntil = 0;    // the VOX holds the transmitter until then
+volatile bool voxOn = false;
+int16_t* mon = nullptr;            // the TX monitor: the processed microphone, straight to the speaker
+constexpr uint32_t MONN = 4096;
+volatile uint32_t monW = 0, monR = 0;
+bool monPrimed = false;
+float sideEnv = 0, sidePh = 0;
+}  // namespace wa
+
+// ---- HPSDR: the recorder (ui_tab5/screens.h's page). A QSO: what's heard, and what's sent while
+// talking (the processed microphone), up to a minute. A message: the microphone alone, up to 20 s,
+// to play back or to send (a voice keyer). In PSRAM, taken the first time it's opened ----
+namespace rec {
+constexpr uint32_t QN = 16000 * 60, MN = 16000 * 20;
+int16_t* q = nullptr;
+int16_t* m = nullptr;
+volatile uint32_t qLen = 0, mLen = 0, pos = 0;
+enum { IDLE, REC_QSO, REC_MSG, PLAY_QSO, PLAY_MSG, SEND_MSG };
+volatile uint8_t state = IDLE;
+bool alloc() {
+  if (!q) q = (int16_t*)heap_caps_malloc(QN * 2, MALLOC_CAP_SPIRAM);
+  if (!m) m = (int16_t*)heap_caps_malloc(MN * 2, MALLOC_CAP_SPIRAM);
+  return q && m;
+}
+inline void qsoIn(float v) {                     // the receiver's output, or the transmitted audio
+  if (state != REC_QSO) return;
+  if (qLen >= QN) { state = IDLE; return; }
+  q[qLen++] = (int16_t)constrain((int)lroundf(v * 32767), -32767, 32767);
+}
+}  // namespace rec
+namespace wa {
 char status[64] = "off";
 char cookie[80] = "";              // "jesdr_auth=<64 hex>"
 bool started = false;
@@ -138,7 +172,7 @@ bool codecsStart(const char* when) {
 
 bool i2sBegin() {
   i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  cc.dma_desc_num = 6;
+  cc.dma_desc_num = HPSDR_OK ? 4 : 6;
   cc.dma_frame_num = FRAME;
   cc.auto_clear = true;                     // silence if we fall behind
   if (i2s_new_channel(&cc, &txh, &rxh) != ESP_OK) return false;
@@ -163,25 +197,72 @@ void playerTask(void*) {
     uint32_t w = wr, r = rd;
     if (!primed && w - r >= TARGET) primed = true;
     if (w - r > TARGET + RATE * 4 / 10) r = w - TARGET;   // more than 0.4 s behind: catch up
+#if HPSDR_OK
+    bool cwTx = hp::cwTx(), sk = cwTx && S.sideHp && hp::cwKeyNow();   // CW on the air: the sidetone, not the receiver
+    bool monOn = keyed && S.monHp && mon;
+    if (monOn && !monPrimed && monW - monR >= (uint32_t)RATE / 50) monPrimed = true;   // 20 ms in hand
+    if (!monOn) monPrimed = false;
+#else
+    const bool cwTx = false, sk = false, monOn = false;
+#endif
+    int32_t spkPeak = 0;
     for (int i = 0; i < FRAME; i++) {
       int32_t v = 0;
       if (primed && !keyed) {
-        if (r != w) v = (int32_t)(ring[r++ % RING] * g);
+        if (r != w) { v = (int32_t)(ring[r++ % RING] * g); if (cwTx) v = 0; }
         else { primed = false; underruns++; }
       }
+      if (rec::state == rec::PLAY_QSO || rec::state == rec::PLAY_MSG) {   // the recorder plays instead
+        bool qso = rec::state == rec::PLAY_QSO;
+        uint32_t len = qso ? rec::qLen : rec::mLen;
+        if (rec::pos < len) v = (int32_t)((qso ? rec::q : rec::m)[rec::pos++] * g);
+        else { rec::state = rec::IDLE; v = 0; }
+      }
+      if (monOn && monPrimed) {
+        if (monR != monW) v = (int32_t)(mon[monR++ % MONN] * g);
+        else monPrimed = false;
+      }
+      if (sk || sideEnv > 0) {                // the sidetone: 700 Hz, 4 ms rise and fall
+        sideEnv += sk ? 1.0f / 64 : -1.0f / 64;
+        sideEnv = sideEnv < 0 ? 0 : (sideEnv > 1 ? 1 : sideEnv);
+        sidePh += 2 * (float)M_PI * 700 / RATE;
+        if (sidePh > 2 * (float)M_PI) sidePh -= 2 * (float)M_PI;
+#if HPSDR_OK
+        v += (int32_t)(sinf(sidePh) * sideEnv * S.sideHp * 60 * g);
+#endif
+      }
       v = constrain(v, -32767, 32767);
+      if (abs(v) > spkPeak) spkPeak = abs(v);
       out[2 * i] = out[2 * i + 1] = (int16_t)v;
     }
     rd = r;
     size_t n;
     i2s_channel_write(txh, out, sizeof out, &n, 200);
-    if (i2s_channel_read(rxh, in, sizeof in, &n, 200) == ESP_OK && keyed) {
+#if HPSDR_OK
+    bool vox = S.voxHp > 0;
+#else
+    const bool vox = false;
+#endif
+    bool recMic = rec::state == rec::REC_MSG;
+    if (i2s_channel_read(rxh, in, sizeof in, &n, 200) == ESP_OK && (keyed || vox || recMic)) {
       uint32_t mw = mwr;
+      int32_t micPeak = 0;
       for (int i = 0; i < FRAME; i++) {
         int32_t v = ((int32_t)in[2 * i] + in[2 * i + 1]);   // both microphones, x2 as M5Unified
-        mring[mw++ % MRING] = (int16_t)constrain(v, -32767, 32767);
+        v = constrain(v, -32767, 32767);
+        mring[mw++ % MRING] = (int16_t)v;
+        if (abs(v) > micPeak) micPeak = abs(v);
+        if (recMic) { if (rec::mLen < rec::MN) rec::m[rec::mLen++] = (int16_t)v; else rec::state = rec::IDLE; }
       }
       mwr = mw;
+#if HPSDR_OK
+      if (vox) {                              // VOX: speech louder than the threshold, and than what
+        static const int32_t THR[6] = {0, 8000, 4000, 2000, 1000, 500};   // the speaker is playing
+        uint32_t now = millis();
+        if (micPeak > THR[S.voxHp] && micPeak > spkPeak * 8 / 10) voxUntil = now + S.voxHangHp;
+        voxOn = (int32_t)(voxUntil - now) > 0;
+      } else voxOn = false;
+#endif
     }
   }
 }
@@ -385,6 +466,7 @@ void netTask(void*) {
 uint32_t hpFix = 0, hpDropped = 0, hpRepeated = 0;
 float hpPeak = 0;
 void hpOut(float v) {                                       // dm's output, 16 kHz
+  rec::qsoIn(v);
   if (fabsf(v) > hpPeak) hpPeak = fabsf(v);
   int16_t s = (int16_t)lroundf(v * 32767);
   uint32_t w = wr;
@@ -411,12 +493,24 @@ void hpConfig() {                                           // mode, FILTER, AGC
   dm::Cfg c;
   c.mode = hpMode();
   c.width = rig.passband;
+  c.shift = hpsdrMode() ? pbShift : 0;
+  int rit = ritNow();
+  dm::ritHz = (float)rit;                                   // (cheap: no redesign)
+  for (int k = 0; k < dm::NNOTCH; k++)
+    dm::notchHz[k] = notchRf[k] ? (float)((int64_t)notchRf[k] - (int64_t)rig.freq - rit) : NAN;
+  dm::MAX_GAIN = powf(10, S.agcThrHp / 20.0f);              // the AGC threshold (SETUP)
   c.agc = (int)CTL[C_AGC].value;
   c.flip = S.inv;
+  dm::nbOn = S.nbHp;                                        // the noise tools: no redesign needed
+  dm::anfOn = S.anfHp && !isCwMode();                       // (ANF would take the CW signal itself)
+  dm::nrLevel = S.nrHp;
+  dm::sqlThr = S.sqlHp ? -54 + S.sqlHp * 74 / 100 : -999;   // 0..100 %: S0 .. S9+20 dB
+  if (!dm::sigLevel) dm::sigLevel = []() { return rig.strength; };
   if (!dm::designed || c != dm::cfg) {
     dm::design(c);
     static const char* MN[] = {"USB", "LSB", "CW", "CWR", "AM", "FM"};
-    Serial.printf("[audio] HPSDR receiver: %s, %d Hz, AGC %s%s\n", MN[c.mode], c.width, agcName(c.agc), c.flip ? ", IQ flipped" : "");
+    Serial.printf("[audio] HPSDR receiver: %s, %d Hz%s, AGC %s%s\n", MN[c.mode], c.width,
+                  c.shift ? (String(", shifted ") + c.shift + " Hz").c_str() : "", agcName(c.agc), c.flip ? ", IQ flipped" : "");
   }
 }
 }  // namespace wa
@@ -439,11 +533,12 @@ void hpAudioIq(float I, float Q) {                         // (the radio's task)
 }
 void hpRxTask(void*) {                                     // the receiver (core 1)
   uint32_t cnt = 0;
-  double pw = 0;
+  float pw = 0;
   for (;;) {
     uint32_t avail = hq::wr - hq::rd;
     if (!avail) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
-    if (avail > 2048) avail = 2048;                         // ~43 ms at a time
+    if (avail > 512) avail = 512;                           // ~11 ms at a time (the screen shares the core)
+    uint32_t t0 = micros();
     bool run = wa::started && dm::h1 && !wa::keyed;          // (not while the microphone is on the air)
     if (run && (!S.audio || audioHold)) {
       if (wa::up) { wa::up = false; wa::setStatus(S.audio ? "paused for the update" : "off"); }
@@ -456,7 +551,7 @@ void hpRxTask(void*) {                                     // the receiver (core
       float I = hq::ring[(r % hq::N) * 2], Q = hq::ring[(r % hq::N) * 2 + 1];
       if (!run) continue;
       dm::in(I, Q);
-      pw += (double)I * I + (double)Q * Q;
+      pw += I * I + Q * Q;                                  // (float: the P4's FPU has no doubles)
       if (++cnt >= 480000) {                                // every 10 s, for the serial log
         Serial.printf("[audio] HL2 IQ %.0f dBFS, AGC gain %.0f dB, audio peak %.0f%% x speaker %.2f, buffer %lu ms, underruns %lu, drift fixes -%lu/+%lu, IQ dropped %lu\n",
                       10 * log10(pw / cnt + 1e-20), 20 * log10(dm::lastGain + 1e-9), wa::hpPeak * 100, (double)spkGain,
@@ -466,12 +561,17 @@ void hpRxTask(void*) {                                     // the receiver (core
       }
     }
     hq::rd = r;
+#if HPSDR_OK
+    hp::hpRxBusyUs += micros() - t0;
+#else
+    (void)t0;
+#endif
     vTaskDelay(1);                                          // let the screen run between chunks
   }
 }
 
 // ---- HPSDR transmit (core/hpsdr.h's task calls these) ----
-bool hpPttWanted() { return wa::started && txm::gr && wa::wantPtt; }
+bool hpPttWanted() { return wa::started && txm::gr && (wa::wantPtt || wa::voxOn || rec::state == rec::SEND_MSG); }
 uint32_t hpMicWait = 0;                                     // microphone samples still to buffer first
 void hpTxKeyed(bool on) {
   if (!wa::started) return;
@@ -480,9 +580,13 @@ void hpTxKeyed(bool on) {
     txm::Mode tmode = !strcmp(m, "LSB") ? txm::T_LSB : !strcmp(m, "AM") ? txm::T_AM : !strcmp(m, "FM") ? txm::T_FM : txm::T_USB;
     txm::design(tmode, rig.passband);
     txm::micGain = powf(10, (S.micHp * 0.4f - 10) / 20);   // 0..100 % = -10..+30 dB
+    txm::compLevel = S.compHp;                              // the speech processor (SETUP, COMP)
+    txm::setEq(S.eqHp[0], S.eqHp[1], S.eqHp[2]);
     txm::lastPeak = 0;
-    wa::mrd = wa::mwr;                                      // fresh: only what's said from now
-    hpMicWait = wa::RATE * 6 / 100;                         // buffer 60 ms before sending
+    bool byVox = wa::voxOn && !wa::wantPtt && rec::state != rec::SEND_MSG;
+    wa::mrd = wa::mwr - (byVox ? wa::RATE / 10 : 0);        // fresh (VOX: with the 100 ms that tripped it)
+    hpMicWait = (byVox || rec::state == rec::SEND_MSG) ? 0 : wa::RATE * 6 / 100;   // buffer 60 ms before sending
+    wa::monW = wa::monR = 0;
   }
   if (!on && wa::keyed) Serial.printf("[audio] TX audio peak %.0f%% of full scale\n", txm::lastPeak * 100);
   wa::keyed = on;                                           // the player fills the mic ring while keyed
@@ -494,7 +598,11 @@ void hpTxFill(int16_t* I, int16_t* Q, int n) {
   for (int i = 0; i + 2 < n; i += 3) {
     float m = 0;
     uint32_t fill = wa::mwr - wa::mrd;
-    if (hpMicWait) { if (fill >= hpMicWait) hpMicWait = 0; }
+    if (rec::state == rec::SEND_MSG) {                      // the recorder's message, not the microphone
+      if (rec::pos < rec::mLen) m = rec::m[rec::pos++] / 32768.0f;
+      else rec::state = rec::IDLE;                          // (the PTT drops with it)
+      wa::mrd = wa::mwr;
+    } else if (hpMicWait) { if (fill >= hpMicWait) hpMicWait = 0; }
     else if (fill == 0) hpMicWait = wa::RATE * 4 / 100;    // ran dry: buffer 40 ms again
     else {
       if (++fix >= 800 && fill > (uint32_t)wa::RATE / 5) { fix = 0; wa::mrd++; }   // the clocks: skip one in 800
@@ -502,6 +610,11 @@ void hpTxFill(int16_t* I, int16_t* Q, int n) {
     }
     float a[3], b[3];
     txm::in(m, a, b);
+    rec::qsoIn(txm::monOut);                                // (the QSO recording: our side too)
+    if (S.monHp && wa::mon) {                               // the TX monitor (SETUP), as it goes out
+      uint32_t mw = wa::monW;
+      if (mw - wa::monR < wa::MONN - 1) { wa::mon[mw % wa::MONN] = (int16_t)constrain((int)(txm::monOut * S.monHp * 200), -32767, 32767); wa::monW = mw + 1; }
+    }
     for (int k = 0; k < 3; k++) { I[i + k] = (int16_t)lroundf(a[k] * 32767); Q[i + k] = (int16_t)lroundf(b[k] * 32767); }
   }
 }
@@ -517,8 +630,13 @@ void webAudioBegin() {
   xTaskCreatePinnedToCore(wa::playerTask, "player", 4096, nullptr, 5, nullptr, 1);
   if (hpsdrMode()) {                              // no jeSDR link: the HPSDR task feeds the player
     hq::ring = (float*)heap_caps_malloc(hq::N * 2 * sizeof(float), MALLOC_CAP_SPIRAM);
+    wa::mon = (int16_t*)heap_caps_malloc(wa::MONN * 2, MALLOC_CAP_SPIRAM);
+    dm::memAlloc = [](size_t n) {                  // the receiver's filters and delay lines: internal RAM
+      void* p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      return p ? p : malloc(n);
+    };
     if (!hq::ring || !dm::alloc() || !txm::alloc()) { wa::setStatus("no memory for the receiver"); Serial.println("[audio] no memory for the HPSDR receiver"); return; }
-    xTaskCreatePinnedToCore(hpRxTask, "hprx", 6144, nullptr, 2, nullptr, 1);
+    xTaskCreatePinnedToCore(hpRxTask, "hprx", 6144, nullptr, 1, nullptr, 1);   // the screen's priority
     Serial.println("[audio] speaker ready: playing the radio's IQ, demodulated here");
     dm::out = wa::hpOut;
     wa::setStatus("waiting for the radio");
@@ -526,6 +644,15 @@ void webAudioBegin() {
   }
   xTaskCreatePinnedToCore(wa::netTask, "webaudio", 12288, nullptr, 2, nullptr, 0);
 }
+
+bool recBegin() { return rec::alloc(); }
+void recStart(bool qso) { if (!rec::alloc()) return; rec::state = rec::IDLE; if (qso) rec::qLen = 0; else rec::mLen = 0; rec::state = qso ? rec::REC_QSO : rec::REC_MSG; }
+void recPlay(bool qso) { if (!rec::alloc() || !(qso ? rec::qLen : rec::mLen)) return; rec::state = rec::IDLE; rec::pos = 0; rec::state = qso ? rec::PLAY_QSO : rec::PLAY_MSG; }
+void recSend() { if (!rec::alloc() || !rec::mLen || isCwMode()) return; rec::state = rec::IDLE; rec::pos = 0; rec::state = rec::SEND_MSG; }
+void recStop() { rec::state = rec::IDLE; }
+int recState() { return rec::state; }
+float recSecs(bool qso) { return (qso ? rec::qLen : rec::mLen) / 16000.0f; }
+float recPosSecs() { return rec::pos / 16000.0f; }
 
 bool webAudioUp() { return wa::up; }
 bool webAudioPlaying() { return wa::up && wa::primed; }
@@ -550,6 +677,14 @@ bool webAudioPoll() {                          // true when the header / status 
 void webAudioPtt(bool on) { wa::wantPtt = on; }
 
 #else   // no codec on this board
+bool recBegin() { return false; }
+void recStart(bool) {}
+void recPlay(bool) {}
+void recSend() {}
+void recStop() {}
+int recState() { return 0; }
+float recSecs(bool) { return 0; }
+float recPosSecs() { return 0; }
 void webAudioBegin() {}
 void hpAudioIq(float, float) {}
 bool hpPttWanted() { return false; }                  // no microphones: CW only

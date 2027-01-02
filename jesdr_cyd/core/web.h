@@ -72,7 +72,7 @@ void handleGetSettings() {
   j += S.pass.length() ? "true" : "false";
   j += ",\"host\":\"";
   j += jsonEsc(S.host);
-  j += "\",\"radio\":" + String(S.radio) + ",\"hpsdrok\":" + String(HPSDR_OK) + ",\"smcal\":" + String(S.smCal);
+  j += "\",\"radio\":" + String(S.radio) + ",\"hpsdrok\":0" + ",\"smcal\":" + String(S.smCal);
   j += ",\"rot\":";
   j += String(S.rot);
   j += ",\"invert\":";
@@ -174,10 +174,6 @@ void handlePostSettings() {
     if (!v.length() && web.arg("radio") == "1" && S.host.length()) { S.host = ""; }   // HPSDR: empty = find it
   }
   if (web.hasArg("smcal")) S.smCal = constrain(web.arg("smcal").toInt(), -40, 40);   // HPSDR S-meter offset
-  if (web.hasArg("radio")) {                      // what the display talks to: takes a restart
-    int r = constrain(web.arg("radio").toInt(), 0, HPSDR_OK ? 1 : 0);
-    if (r != S.radio) { S.radio = r; radioRestartAt = millis() + 1500; }
-  }
   if (web.hasArg("rot")) {
     int r = web.arg("rot").toInt();
     if (r >= 0 && r <= 3 && r != S.rot) { S.rot = r; rot = true; }

@@ -51,6 +51,7 @@ R pnMinus() { return {PN_X + 20, SC_Y + 110, 160, 120}; }
 R pnPlus()  { return {PN_X + PN_W - 180, SC_Y + 110, 160, 120}; }
 R pnBar()   { return {PN_X + 220, SC_Y + 140, PN_W - 440, 60}; }
 R pnClose() { return {PN_X + PN_W - 200, SC_Y + 20, 180, 70}; }
+R pnOff()   { return {W / 2 - 90, SC_Y + SC_H - 100, 180, 70}; }   // RIT / XIT: off and back to 0
 bool inR(const R& r, int x, int y) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
 
 float ctlFraction(int id) {
@@ -97,6 +98,14 @@ void drawPanel() {
   tft.setTextDatum(top_center);
   tft.setTextColor(DIM, PANEL);
   tft.drawString("tap or drag the bar, or use - and +", W / 2, b.y + b.h + 16);
+  if (CTL[id].kind == K_OFFSET) {
+    R o = pnOff();
+    tft.setTextDatum(middle_center);
+    tft.drawRoundRect(o.x, o.y, o.w, o.h, 12, ACCENT);
+    tft.setFont(&fonts::FreeSansBold18pt7b);
+    tft.setTextColor(ACCENT, PANEL);
+    tft.drawString("Off", o.x + o.w / 2, o.y + o.h / 2);
+  }
   tft.endWrite();
   dPanel = false;
 }
@@ -111,6 +120,12 @@ bool panelTouch(int x, int y, bool down) {
     if (inR(pnClose(), x, y)) { closePanel(); scopeRedraw = true; drawTiles(); return true; }
     if (inR(pnMinus(), x, y)) { ctlStep(id, -1); return true; }
     if (inR(pnPlus(), x, y))  { ctlStep(id, +1); return true; }
+    if (CTL[id].kind == K_OFFSET && inR(pnOff(), x, y)) {
+      CTL[id].offset = 0; CTL[id].on = false; CTL[id].known = true;
+      ctlSendOffset(id);
+      dCtl = dSub = dPanel = true;
+      return true;
+    }
   }
   if (x >= b.x - 20 && x < b.x + b.w + 20 && y >= b.y - 30 && y < b.y + b.h + 30) {
     ctlSetFraction(id, (float)(x - b.x) / b.w);
@@ -141,6 +156,9 @@ bool tilesPress(int x, int y) {
       else if (id == C_HEARD) { drawHeardT5(); return true; }
       else if (id == C_LOG) { closePanel(); showLogForm(dxCall.c_str()); return true; }
       else if (id == C_COND) { closePanel(); if (S.solar && !solar.ok) solarWant = true; drawCondT5(); return true; }
+      else if (id == C_AB) abSwap();
+      else if (id == C_TUNE) hp::setTune(!hp::tuneOn);
+      else if (id == C_REC) { closePanel(); drawRecT5(); return true; }
       else { drawDecodesT5(); return true; }
       break;
     default:

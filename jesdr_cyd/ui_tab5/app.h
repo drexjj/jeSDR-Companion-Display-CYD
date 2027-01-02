@@ -19,7 +19,7 @@ const int BODY_Y = TOP_H + STAT_H + MTR_H, BODY_H = H - BODY_Y - BTN_H - TILE_H;
 uint32_t lastTouchAt = 0;                       // for dimming (ui_tab5/extras.h)
 uint32_t heardDrawnAt = 0;                      // the who-heard-me page (ui_tab5/maps.h)
 bool dimmedNow = false;
-enum UiPage { PG_MAIN, PG_SETUP, PG_WIFI, PG_KEYS, PG_BAND, PG_MODE, PG_DEC, PG_SPOTS, PG_MACROS, PG_MEM, PG_COND, PG_POWER, PG_HEARD, PG_FREQ, PG_LOG, PG_LOGF, PG_KNOB };
+enum UiPage { PG_MAIN, PG_SETUP, PG_WIFI, PG_KEYS, PG_BAND, PG_MODE, PG_DEC, PG_SPOTS, PG_MACROS, PG_MEM, PG_COND, PG_POWER, PG_HEARD, PG_FREQ, PG_LOG, PG_LOGF, PG_KNOB, PG_REC };
 UiPage page = PG_MAIN;
 
 struct Btn { int x, y, w, h; const char* cap; };
@@ -43,7 +43,7 @@ const Btn* pressed = nullptr;
 
 bool inBtn(const Btn& b, int x, int y) { return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h; }
 void drawAll();
-void drawDecodesT5(); void drawSpotsT5(); void drawMacrosT5(); void drawMemT5(); void drawCondT5();
+void drawDecodesT5(); void drawSpotsT5(); void drawMacrosT5(); void drawMemT5(); void drawCondT5(); void drawRecT5();
 bool screensPress(int x, int y);
 void onPowerPress(int x, int y); void drawPowerT5();
 void drawHeardT5(); void onHeardPress(int x, int y); void showFreqPad(); struct R; void drawWorldMapT5(const R& m);
@@ -52,6 +52,9 @@ void onLogFormPress(int x, int y); void onLogListPress(int x, int y);
 void showLogFromDecode(const Ft8Decode& d); void showLogFromSpot(const Spot& s); int drawWorkedMark(const char* call, int x, int y, uint16_t bg, lgfx::LovyanGFX* g = nullptr);
 }  // namespace t5
 namespace uk { void setPower(bool on); }      // (ui_tab5/usb_knob.h: the USB-A port's 5 V)
+#if HPSDR_OK
+namespace ue { bool present(); bool linkUp(); const char* infoText(); }   // (ui_tab5/usb_eth.h)
+#endif
 #include "scope.h"
 #include "controls.h"
 #include "setup.h"
@@ -341,7 +344,7 @@ void keyPress(uint16_t key, bool repeat) {
     int b = bandIndex(rig.freq);
     if (b < 0) { b = 0; while (b < NBANDS - 1 && BANDS[b].def < rig.freq) b++; if (k == KY_PGDN && b > 0) b--; }
     else b = k == KY_PGUP ? min(b + 1, NBANDS - 1) : max(b - 1, 0);
-    setFreq(bandMem[b]);
+    bandSelect(b);
     return;
   }
   if (repeat) return;
@@ -508,7 +511,7 @@ void drawStatus() {
 #ifdef ESP_PLATFORM
   if (uk::state) {                                     // the USB knob
     static const char* const US[] = {"", "KNOB", "USB: NO VOLUME KEYS", "USB HOST ERROR", "USB: STARTING", "MOUSE",
-                                     "KEYBOARD", "KEYBOARD + MOUSE"};
+                                     "KEYBOARD", "KEYBOARD + MOUSE", "ETHERNET"};
     tft.setTextColor(uk::state == 1 || uk::state >= 5 ? GREEN : (uk::state == 3 ? RED : AMBER), BG);
     x += tft.drawString(US[uk::state], x, y + STAT_H / 2) + 30;
   }
@@ -518,6 +521,12 @@ void drawStatus() {
   snprintf(b, sizeof b, "STEP %s", stepShort(tuneStep).c_str());
   tft.setTextColor(ACCENT, BG);
   x += tft.drawString(b, x, y + STAT_H / 2) + 30;
+  if (hpsdrMode()) {                                   // the display's own split, RIT, XIT
+    tft.setTextColor(AMBER, BG);
+    if (CTL[C_SPLIT].on && splitTxHz) { snprintf(b, sizeof b, "SPLIT TX %.2f", splitTxHz / 1000.0); x += tft.drawString(b, x, y + STAT_H / 2) + 30; }
+    if (ritNow()) { snprintf(b, sizeof b, "RIT %+d", ritNow()); x += tft.drawString(b, x, y + STAT_H / 2) + 30; }
+    if (xitNow()) { snprintf(b, sizeof b, "XIT %+d", xitNow()); x += tft.drawString(b, x, y + STAT_H / 2) + 30; }
+  }
   if (supplyOk) {
     snprintf(b, sizeof b, "%.1f V  %.1f A", (float)supplyV, (float)supplyA);
     tft.setTextColor(supplyV < 11.5f ? RED : (supplyV < 12.2f ? AMBER : DIM), BG);
@@ -954,9 +963,14 @@ void uiSetup(uint32_t maint) {
 }
 
 void uiLoopInner();
+uint32_t uiLoops = 0, uiSlowest = 0, uiBusyUs = 0;   // the screen loop, for the log
 void uiLoop() {
+  uint32_t t0 = micros();
   uiLoopInner();
   t5::cursorUpdate();                             // the mouse pointer, on top
+  uint32_t d = micros() - t0;                     // (includes the loop's own 2 ms pause)
+  uiLoops++; uiBusyUs += d;
+  if (d > uiSlowest) uiSlowest = d;
 }
 void uiLoopInner() {
   M5.update();
@@ -1022,6 +1036,12 @@ void uiLoopInner() {
   if (millis() - logAt > 10000) {
     logAt = millis();
     if (t5Dropped) { Serial.printf("[touch] last 10 s: %lu edge or palm contacts ignored\n", (unsigned long)t5Dropped); t5Dropped = 0; }
+    if (uiLoops) Serial.printf("[ui] %lu screen passes/s, average %lu ms, slowest %lu ms\n", (unsigned long)(uiLoops / 10),
+                               (unsigned long)(uiBusyUs / uiLoops / 1000), (unsigned long)(uiSlowest / 1000));
+    if (t5::scRows) Serial.printf("[ui] scope: %lu rows/s, spectrum %lu ms + to the screen %lu ms a row\n", (unsigned long)(t5::scRows / 10),
+                                  (unsigned long)(t5::scDrawUs / t5::scRows / 1000), (unsigned long)(t5::scPushUs / t5::scRows / 1000));
+    t5::scRows = t5::scDrawUs = t5::scPushUs = 0;
+    uiLoops = uiSlowest = uiBusyUs = 0;
   }
   delay(2);
 }

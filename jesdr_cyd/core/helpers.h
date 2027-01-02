@@ -64,3 +64,14 @@ void passbandHz(int& lo, int& hi) {
   else if (!strcmp(rig.mode, "LSB") || !strncmp(rig.mode, "PKTLSB", 6) || !strcmp(rig.mode, "DIGL")) { lo = -pb; hi = 0; }
   else { lo = -pb / 2; hi = pb / 2; }
 }
+// the receive filter's edges from the dial: HPSDR adds the shift (dragged on the panadapter) ...
+void filterEdgesHz(int& lo, int& hi) {
+  passbandHz(lo, hi);
+  if (hpsdrMode()) { lo += pbShift; hi += pbShift; }
+}
+// ... and where it listens: with RIT too
+void rxPassbandHz(int& lo, int& hi) {
+  filterEdgesHz(lo, hi);
+  int r = ritNow();
+  lo += r; hi += r;
+}

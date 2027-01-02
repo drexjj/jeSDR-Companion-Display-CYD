@@ -95,7 +95,7 @@ void setFreq(uint32_t f) {
   localTuneAt = millis();
   int b = bandIndex(f);
   if (b >= 0) bandMem[b] = f;
-  if (hpsdrMode()) { hp::tune(f); dHeader = dScope = true; return; }   // straight to the radio's NCO
+  if (hpsdrMode()) { applyHpFreqs(); dHeader = dScope = true; return; }   // straight to the radio's NCOs
   char cmd[24];
   snprintf(cmd, sizeof cmd, "F %lu", (unsigned long)f);
   rigSet(cmd);
@@ -115,7 +115,7 @@ void setMode(const char* m) {
     if (isJeOnlyMode(m)) return;                  // FT8, RTTY, RADE... are jeSDR's own
     strncpy(rig.mode, m, sizeof rig.mode - 1);
     jmode[0] = 0;
-    rig.passband = !strncmp(m, "CW", 2) ? 500 : !strcmp(m, "AM") ? 6000 : !strcmp(m, "FM") ? 10000 : 2700;
+    hpFilterRecall();                             // this mode's own width and shift
     dHeader = dSub = dCtl = dScope = true;
     return;
   }

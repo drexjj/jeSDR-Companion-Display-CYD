@@ -16,6 +16,10 @@ float noise = -100;
 uint32_t wfFreq = 0;             // the dial the waterfall's rows belong to
 int wfSpan = -1;
 bool scopeOk = false;
+// The waterfall sprite is a ring of rows: the newest is at wfTop, older ones below it, wrapping
+// round. A new row overwrites the oldest in place, instead of moving 1.2 MB down by one line.
+int wfTop = 0;
+uint32_t scRows = 0, scDrawUs = 0, scPushUs = 0;   // for the [ui] log line
 bool scopeRedraw = true;
 char t5Note[96] = "";                     // a short message over the spectrum, for 4 s
 uint32_t t5NoteAt = 0;         // draw the scope area again (after a full redraw)
@@ -59,6 +63,7 @@ bool scopeRetune() {                             // true when the picture change
   if (wfSpan != S.spanIdx || labs(dx) >= W) {
     wfFreq = ref; wfSpan = S.spanIdx;
     wfc.fillSprite(BG);
+    wfTop = 0;
     for (int x = 0; x < W; x++) spec[x] = NAN;
     specInit = false;
     return true;
@@ -114,13 +119,13 @@ void drawSpectrum() {
   float ph = pxHz();
   uint32_t ref = wfFreq ? wfFreq : refHz();
   spc.fillSprite(BG);
-  // passband
+  // passband (HPSDR: with its shift and RIT; drag its edges to set the width, inside it to shift it)
   int lo, hi;
-  passbandHz(lo, hi);
+  rxPassbandHz(lo, hi);
   int x0 = W / 2 + (int)(lo / ph), x1 = W / 2 + (int)(hi / ph);
   spc.fillRect(min(x0, x1), 0, max(abs(x1 - x0), 2), SPEC_H, nightT5 ? 0x1000 : 0x10A4);
   // frequency grid and labels
-  uint32_t span = SPANS[S.spanIdx], tick = span >= 96000 ? 10000 : (span >= 24000 ? 5000 : (span >= 12000 ? 2000 : 1000));
+  uint32_t span = SPANS[S.spanIdx], tick = span >= 192000 ? 20000 : span >= 96000 ? 10000 : (span >= 24000 ? 5000 : (span >= 12000 ? 2000 : 1000));
   double left = (double)ref - span / 2.0;
   spc.setFont(&fonts::FreeSans9pt7b);
   spc.setTextDatum(top_center);
@@ -132,17 +137,25 @@ void drawSpectrum() {
     snprintf(b, sizeof b, "%.0f", f / 1000.0);
     spc.drawString(b, x, 2);
   }
-  // the trace, filled underneath
+  // the trace, filled underneath. The fill is written straight into the sprite a row at a time:
+  // column by column (drawFastVLine) every pixel lands in a different cache line of PSRAM.
   const float top = noise + 50, range = 70;   // dB shown: noise-20 .. noise+50
-  int prevY = -1;
-  for (int x = 0; x < W; x++) {
-    if (isnan(spec[x])) { prevY = -1; continue; }
-    int y = 22 + (int)((top - spec[x]) / range * (SPEC_H - 24));
-    y = constrain(y, 22, SPEC_H - 1);
-    spc.drawFastVLine(x, y, SPEC_H - y, nightT5 ? 0x3000 : 0x1A49);
-    if (prevY >= 0) spc.drawLine(x - 1, prevY, x, y, nightT5 ? 0xFB00 : 0x9F5F);
-    prevY = y;
-  }
+  static int16_t yt[W];
+  for (int x = 0; x < W; x++)
+    yt[x] = isnan(spec[x]) ? SPEC_H : constrain(22 + (int)((top - spec[x]) / range * (SPEC_H - 24)), 22, SPEC_H - 1);
+  uint16_t* buf = (uint16_t*)spc.getBuffer();
+  const int stride = spc.width();
+  if (buf && stride == W) {
+    uint16_t fc = nightT5 ? 0x3000 : 0x1A49;
+    fc = (uint16_t)((fc >> 8) | (fc << 8));      // the sprite's byte order
+    for (int y = 22; y < SPEC_H; y++) {
+      uint16_t* p = buf + y * stride;
+      for (int x = 0; x < W; x++) if (y >= yt[x]) p[x] = fc;
+    }
+  } else
+    for (int x = 0; x < W; x++) if (yt[x] < SPEC_H) spc.drawFastVLine(x, yt[x], SPEC_H - yt[x], nightT5 ? 0x3000 : 0x1A49);
+  for (int x = 1; x < W; x++)
+    if (yt[x] < SPEC_H && yt[x - 1] < SPEC_H) spc.drawLine(x - 1, yt[x - 1], x, yt[x], nightT5 ? 0xFB00 : 0x9F5F);
   // peak hold (SETUP > Peak hold)
   if (PEAK_S[S.peakIdx]) {
     int py = -1;
@@ -164,6 +177,33 @@ void drawSpectrum() {
       if (k != runK) { if (runK < 4 && x > runX) spc.fillRect(runX, 18, x - runX, 4, BC[runK]); runK = k; runX = x; }
     }
   }
+  // HPSDR: the manual notch, and the transmitter when it's off the dial (split, XIT)
+  if (hpsdrMode()) {
+    for (int k = 0; k < 4; k++) {
+      if (!notchRf[k]) continue;
+      int nx = W / 2 + (int)(((int64_t)notchRf[k] - (int64_t)rig.freq) / ph);
+      if (nx >= 0 && nx < W) {
+        int nw = max(3, (int)(80 / ph));
+        spc.fillRect(nx - nw / 2, 22, nw, SPEC_H - 22, nightT5 ? 0x5000 : 0x8800);
+        spc.setFont(&fonts::FreeSansBold9pt7b);
+        spc.setTextDatum(top_center);
+        spc.setTextColor(RED);
+        spc.drawString("N", nx, 24);
+      }
+    }
+    uint32_t tx = (CTL[C_SPLIT].on && splitTxHz) ? splitTxHz : rig.freq;
+    int64_t txOff = (int64_t)tx + xitNow() - (int64_t)rig.freq;
+    if (txOff) {
+      int tx_ = W / 2 + (int)(txOff / ph);
+      if (tx_ >= 0 && tx_ < W) {
+        for (int y = 22; y < SPEC_H; y += 8) spc.drawFastVLine(tx_, y, 4, AMBER);   // dashed
+        spc.setFont(&fonts::FreeSansBold9pt7b);
+        spc.setTextDatum(top_center);
+        spc.setTextColor(AMBER);
+        spc.drawString("TX", tx_, 24);
+      }
+    }
+  }
   // the dial
   spc.drawFastVLine(W / 2, 22, SPEC_H - 22, RED);
   if (t5Note[0] && millis() - t5NoteAt < 4000) {
@@ -181,8 +221,11 @@ void addRow() {
   float sum = 0; int n = 0;
   for (int x = 0; x < W; x++) if (!isnan(row[x])) { sum += row[x]; n++; }
   if (n) noise = specInit ? noise * 0.92f + (sum / n) * 0.08f : sum / n;
+  // the trace: each row blended into the last (HPSDR: SETUP > Averaging, off to high)
+  static const float AVG_K[4] = {1.0f, 0.45f, 0.25f, 0.12f};
+  float k = hpsdrMode() ? AVG_K[S.avgHp & 3] : 0.45f;
   for (int x = 0; x < W; x++)
-    spec[x] = isnan(row[x]) ? NAN : ((specInit && !isnan(spec[x])) ? spec[x] * 0.55f + row[x] * 0.45f : row[x]);
+    spec[x] = isnan(row[x]) ? NAN : ((specInit && !isnan(spec[x])) ? spec[x] * (1 - k) + row[x] * k : row[x]);
   if (PEAK_S[S.peakIdx]) {
     uint32_t now = millis(), hold = PEAK_S[S.peakIdx] * 1000UL;
     for (int x = 0; x < W; x++) {
@@ -197,8 +240,16 @@ void addRow() {
     uint16_t c = isnan(row[x]) ? BG : heatColor((row[x] - black) / range);
     line[x] = (uint16_t)((c >> 8) | (c << 8));                  // byte order for pushImage
   }
-  wfc.scroll(0, 1);
-  wfc.pushImage(0, 0, W, 1, (const lgfx::swap565_t*)line);
+  wfTop = (wfTop + WF_H - 1) % WF_H;            // over the oldest row
+  wfc.pushImage(0, wfTop, W, 1, (const lgfx::swap565_t*)line);
+}
+
+// the waterfall, newest row at the top, onto the screen at y (h rows shown)
+void pushWf(int y, int h) {
+  tft.setClipRect(0, y, W, h);
+  wfc.pushSprite(0, y - wfTop);                  // the newest rows ..
+  if (wfTop) wfc.pushSprite(0, y + WF_H - wfTop); // .. then the older ones that wrapped round
+  tft.clearClipRect();
 }
 
 // ---- decoded CW along the bottom of the waterfall (CW DEC on), like the CYD's strip ----
@@ -273,8 +324,8 @@ void drawDigiStrip() {
   }
   lgfx::LovyanGFX* g = dscOk ? (lgfx::LovyanGFX*)&dsc : (lgfx::LovyanGFX*)&tft;
   int y0 = dscOk ? 0 : SC_Y;
-  if (dscOk) wfc.pushSprite(&dsc, 0, 0);
-  else { tft.setClipRect(0, SC_Y, W, h); wfc.pushSprite(0, SC_Y); tft.clearClipRect(); }
+  if (dscOk) { wfc.pushSprite(&dsc, 0, -wfTop); if (wfTop) wfc.pushSprite(&dsc, 0, WF_H - wfTop); }
+  else pushWf(SC_Y, h);
   float ph = pxHz();
   int lo, hi;
   passbandHz(lo, hi);
@@ -328,13 +379,12 @@ bool scopePoll() {
       wasLive = true;
       return got;
     }
+    uint32_t t0 = micros();
     drawSpectrum();
+    uint32_t t1 = micros();
     spc.pushSprite(0, SC_Y);
-    if (cwOn) {                                   // the waterfall above the CW strip
-      tft.setClipRect(0, WF_Y, W, WF_H - CW_H);
-      wfc.pushSprite(0, WF_Y);
-      tft.clearClipRect();
-    } else wfc.pushSprite(0, WF_Y);
+    pushWf(WF_Y, cwOn ? WF_H - CW_H : WF_H);      // (above the CW strip when it's on)
+    scRows++; scDrawUs += t1 - t0; scPushUs += micros() - t1;
   }
   drawCwStripT5(force);
   wasLive = true;
@@ -347,16 +397,67 @@ int scX0 = 0, scY0 = 0;
 uint32_t scF0 = 0, scSentAt = 0;
 bool inScope(int y) { return y >= SC_Y && y < SC_Y + scopeH(); }
 
-void scopePress(int x, int y) { scDown = true; scDrag = false; scX0 = x; scY0 = y; scF0 = rig.freq; }
+// HPSDR, on the spectrum (not the waterfall): a drag that starts on an edge of the passband moves
+// that edge, one inside it shifts it; a finger held still for 0.6 s sets the manual notch there
+// (or takes it away). Elsewhere a drag tunes and a tap tunes to the spot, as always.
+void showNote(const char* s);                     // (ui_tab5/controls.h)
+int scEdge = 0;                                   // 1 low edge, 2 high edge, 3 the whole passband
+int scLo0 = 0, scHi0 = 0;
+uint32_t scPressAt = 0;
+bool filterGestures(int y) { return hpsdrMode() && y < WF_Y && !digiLayout() && scopeLive(); }
+
+void scopePress(int x, int y) {
+  scDown = true; scDrag = false; scX0 = x; scY0 = y; scF0 = rig.freq; scPressAt = millis(); scEdge = 0;
+  if (!filterGestures(y)) return;
+  float ph = pxHz();
+  int r = ritNow();
+  filterEdgesHz(scLo0, scHi0);
+  int x0 = W / 2 + (int)((scLo0 + r) / ph), x1 = W / 2 + (int)((scHi0 + r) / ph);
+  const int G = 24;                               // how near an edge a finger has to land
+  bool nearLo = abs(x - x0) <= G, nearHi = abs(x - x1) <= G;
+  if (nearLo && nearHi) scEdge = x < (x0 + x1) / 2 ? 1 : 2;   // narrow: the nearer side
+  else if (nearLo) scEdge = 1;
+  else if (nearHi) scEdge = 2;
+  else if (x > x0 && x < x1) scEdge = 3;
+}
 void scopeMove(int x) {
   if (!scDown || locked) return;
   if (!scDrag && abs(x - scX0) > 14) scDrag = true;
   if (!scDrag || millis() - scSentAt < 50) return;
   scSentAt = millis();
+  if (scEdge) {                                   // the filter, not the dial
+    float ph = pxHz();
+    int hz = (int)((x - W / 2) * ph) - ritNow(), d = (int)((x - scX0) * ph);
+    if (scEdge == 1) hpSetEdges(hz, scHi0);
+    else if (scEdge == 2) hpSetEdges(scLo0, hz);
+    else hpSetEdges(scLo0 + d, scHi0 + d);
+    return;
+  }
   int64_t f = (int64_t)scF0 - (int64_t)((x - scX0) * pxHz());
   setFreq((uint32_t)((f + 5) / 10 * 10));
 }
 void scopeRelease(int x) {
+  if (scDown && !scDrag && filterGestures(scY0) && millis() - scPressAt >= 600) {   // held: a manual notch
+    float ph = pxHz();
+    int hit = -1, free_ = -1;
+    for (int k = 0; k < 4; k++) {
+      if (!notchRf[k]) { if (free_ < 0) free_ = k; continue; }
+      int nx = W / 2 + (int)(((int64_t)notchRf[k] - (int64_t)rig.freq) / ph);
+      if (abs(x - nx) < 30) hit = k;
+    }
+    if (hit >= 0) { notchRf[hit] = 0; showNote("notch off"); }
+    else {
+      if (free_ < 0) { for (int k = 0; k < 3; k++) notchRf[k] = notchRf[k + 1]; free_ = 3; }   // four already: the oldest goes
+      notchRf[free_] = (uint32_t)((int64_t)rig.freq + (int64_t)((x - W / 2) * ph));
+      char b[48];
+      snprintf(b, sizeof b, "notch at %.3f kHz (hold on it to remove)", notchRf[free_] / 1000.0);
+      showNote(b);
+    }
+    scDown = scDrag = false; scEdge = 0;
+    return;
+  }
+  if (scEdge && scDrag) { scDown = scDrag = false; scEdge = 0; return; }
+  scEdge = 0;
   if (scDown && !scDrag && cwOn && scY0 >= cwStripY()) { if (!locked) zeroBeat(); scDown = false; return; }   // the CW strip
   if (scDown && !scDrag && digiLayout()) { digiStripTap(x); scDown = false; return; }   // the transmit offset
   if (scDown && !scDrag && !locked && scopeLive()) {

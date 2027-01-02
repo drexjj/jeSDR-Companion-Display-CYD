@@ -52,7 +52,7 @@ input[type=checkbox]{width:auto;justify-self:start}
   <label>Waterfall<input id=wf type=checkbox></label>
   <label>Span<select id=span>
     <option value=48000>48 kHz</option><option value=24000>24 kHz</option>
-    <option value=12000>12 kHz</option><option value=6000>6 kHz</option><option value=96000 id=span96>96 kHz</option></select></label>
+    <option value=12000>12 kHz</option><option value=6000>6 kHz</option><option value=96000 id=span96>96 kHz</option><option value=192000 id=span192>192 kHz</option></select></label>
   <label>Flip IQ<input id=iqinv type=checkbox></label>
   <label>Peak hold<select id=peak><option value=0>Off</option><option value=1>1 s</option>
     <option value=2>2 s</option><option value=3>3 s</option><option value=4>5 s</option></select></label>
@@ -153,7 +153,7 @@ function savePng(){const c=document.createElement('canvas');c.width=img.naturalW
   a.href=c.toDataURL('image/png');a.click();}
 async function load(){
   try{const s=await (await fetch('/api/settings')).json();
-    $('ssid').value=s.ssid;$('host').value=s.host;$('rot').value=s.rot;$('radio').value=s.radio||0;$('radiol').style.display=s.hpsdrok?'':'none';$('span96').style.display=s.radio==1?'':'none';$('smcall').style.display=s.radio==1?'':'none';$('smcal').value=s.smcal||0;
+    $('ssid').value=s.ssid;$('host').value=s.host;$('rot').value=s.rot;$('radio').value=s.radio||0;$('radiol').style.display=s.hpsdrok?'':'none';$('span96').style.display=s.radio==1?'':'none';$('span192').style.display=s.radio==1?'':'none';$('smcall').style.display=s.radio==1?'':'none';$('smcal').value=s.smcal||0;
     $('invert').checked=s.invert;$('swaprb').checked=!!s.swaprb;
     document.querySelectorAll('.popt').forEach(e=>{e.style.display=s.panelopts===false?'none':'';});$('wf').checked=s.wf;$('span').value=s.span;$('iqinv').checked=s.iqinv;
     ['peak','wfblk','wfcon','bplan'].forEach(k=>{if(s[k]!==undefined)$(k).value=s[k];});$('miles').value=s.miles?'1':'0';

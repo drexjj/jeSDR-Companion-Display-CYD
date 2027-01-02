@@ -201,12 +201,13 @@ void cwTrack() {
   }
 }
 
-inline void iqComplex(float I, float Q) {
-  iqLastMs = millis();
+// now: millis(), read once per packet by a caller with many samples (the HPSDR radio at 96 kHz)
+inline void iqComplexAt(float I, float Q, uint32_t now) {
+  iqLastMs = now;
   iqSamples++;
   cwSample(I, Q);
   if (!collecting) {
-    if (fftPending || millis() - lastFftMs < WF_LINE_MS) return;
+    if (fftPending || now - lastFftMs < WF_LINE_MS) return;
     collecting = true;
     fftFill = 0;
   }
@@ -214,10 +215,11 @@ inline void iqComplex(float I, float Q) {
   fIm[fftFill] = Q * win[fftFill];
   if (++fftFill == FFT_N) {
     collecting = false;
-    lastFftMs = millis();
+    lastFftMs = now;
     runFft();
   }
 }
+inline void iqComplex(float I, float Q) { iqComplexAt(I, Q, millis()); }
 
 inline void tciBinByte(uint8_t ch) {
   if (wsMsgPos < 64) {

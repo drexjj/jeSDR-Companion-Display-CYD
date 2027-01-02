@@ -86,6 +86,22 @@ void levelRange(const Ctl& c, float& mn, float& mx, float& step);
 void ctlStep(int id, int dir);
 void ctlSetFraction(int id, float t);
 void filterPresets(const int*& p, int& n);
+// HPSDR: the receive filter, RIT / XIT, split and VFO B are the display's own (core/controls.h)
+extern int pbShift;                 // Hz the passband is moved from where the mode puts it
+extern uint32_t notchRf[4];         // the manual notches, on the air (0: none)
+int ritNow();
+int xitNow();
+void applyHpFreqs();
+void filterEdgesHz(int& lo, int& hi);
+void rxPassbandHz(int& lo, int& hi);
+void hpSetEdges(int lo, int hi);
+void hpFilterRecall();
+void abSwap();
+// the recorder (web_audio.h; HPSDR on the Tab5)
+bool recBegin(); void recStart(bool qso); void recPlay(bool qso); void recSend(); void recStop();
+int recState(); float recSecs(bool qso); float recPosSecs();
+// the CAT server (core/cat.h; HPSDR)
+void catEnable(bool on); String catClients(); void catPoll();
 void openPanel(int id);
 void closePanel();
 void ctlTap(int id);
@@ -380,12 +396,21 @@ void uiSetup(uint32_t maint);
 void uiLoop();
 void ctlToggle(int id);
 int macroRun(int i);
-bool hpsdrMode();
+// The HPSDR build (env tab5-hpsdr, -DHPSDR_BUILD) is its own firmware: it talks to an HPSDR P1
+// radio (the Hermes Lite 2) directly. The other builds talk to jeSDR and have none of it: these are
+// constants, so every HPSDR branch compiles out of them.
+#if defined(HPSDR_BUILD)
+#define HPSDR_OK 1
+#else
+#define HPSDR_OK 0
+#endif
+constexpr bool hpsdrMode() { return HPSDR_OK && !DEMO_MODE; }
 void hpAudioIq(float I, float Q);                   // (web_audio.h) HPSDR receive audio
 extern uint32_t volSaveAt;                          // (core/controls.h) settings changed: save shortly
 bool hpPttWanted();                                 // (web_audio.h) HPSDR transmit: PTT held on the screen
 void hpTxKeyed(bool on);                            //   microphone on / speaker off
 void hpTxFill(int16_t* I, int16_t* Q, int n);       //   the next n TX IQ samples, 48 kHz                                   // (core/hpsdr.h) talking to an HPSDR P1 radio directly
-namespace hp { void tune(uint32_t hz); void setLna(int v); void begin(); extern char boardName[24]; extern volatile bool streaming;
+namespace hp { void tune(uint32_t hz); void tuneRx(uint32_t hz); void tuneTx(uint32_t hz); void setLna(int v); void begin(); extern char boardName[24]; extern volatile bool streaming;
                void setDrive(int pct); void cwSend(const char* t); void cwStop(); void keyManual(bool on);
-               void txAbort(const char* why); bool txBusy(); extern volatile int wpm; }
+               void txAbort(const char* why); bool txBusy(); extern volatile int wpm;
+               void setTune(bool on); extern volatile bool tuneOn; bool cwKeyNow(); bool cwTx(); }
